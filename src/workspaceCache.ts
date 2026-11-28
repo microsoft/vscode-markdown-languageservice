@@ -191,10 +191,15 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 	}
 
 	#update(document: ITextDocument): void {
-		// TODO: cancel old request?
+		const uri = getDocUri(document);
+		const existing = this.#cache.get(uri);
+		if (existing) {
+			existing.cts.cancel();
+			existing.cts.dispose();
+		}
 
 		const cts = new CancellationTokenSource();
-		this.#cache.set(getDocUri(document), {
+		this.#cache.set(uri, {
 			value: lazy(() => this.#getValue(document, cts.token)),
 			cts
 		});

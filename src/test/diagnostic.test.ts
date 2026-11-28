@@ -457,6 +457,23 @@ suite('Diagnostic Computer', () => {
 		]);
 	}));
 
+	test('Should generate diagnostics for duplicate link definitions that differ in case or surrounding whitespace', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`[def]: http://example.com`,
+			`[other]: http://example.com`,
+			`[DEF]: http://example.com/other`,
+			`[ def ]: http://example.com/another`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { validateUnusedLinkDefinitions: DiagnosticLevel.ignore });
+		assertDiagnosticsEqual(diagnostics, [
+			lsp.Range.create(0, 1, 0, 4),
+			lsp.Range.create(2, 1, 2, 4),
+			lsp.Range.create(3, 1, 3, 6),
+		]);
+	}));
+
 	test('Should not mark image reference as unused (#131)', withStore(async (store) => {
 		const docUri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(docUri, joinLines(

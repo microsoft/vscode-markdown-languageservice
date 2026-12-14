@@ -24,7 +24,7 @@
   ],
   "dependencies": {
     "@vscode/l10n": "^0.0.18",
-    "node-html-parser": "^6.1.5",
+    "node-html-parser": "^9.0.20",
     "picomatch": "^2.3.1",
     "vscode-languageserver-protocol": "^3.17.1",
     "vscode-languageserver-textdocument": "^1.0.11",

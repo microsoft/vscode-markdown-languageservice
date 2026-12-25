@@ -15,14 +15,17 @@ import { InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
-async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, removeUnused = false): Promise<lsp.TextEdit[]> {
+function createLinkProvider(store: DisposableStore, doc: InMemoryDocument): MdLinkProvider {
 	const workspace = store.add(new InMemoryWorkspace([doc]));
 	const engine = createNewMarkdownEngine();
 	const config = getLsConfiguration({});
 
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
-	const linkProvider = store.add(new MdLinkProvider(config, engine, workspace, tocProvider, nulLogger));
-	const organizer = new MdOrganizeLinkDefinitionProvider(linkProvider);
+	return store.add(new MdLinkProvider(config, engine, workspace, tocProvider, nulLogger));
+}
+
+async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, removeUnused = false): Promise<lsp.TextEdit[]> {
+	const organizer = new MdOrganizeLinkDefinitionProvider(createLinkProvider(store, doc));
 	return organizer.getOrganizeLinkDefinitionEdits(doc, { removeUnused }, noopToken);
 }
 
@@ -70,11 +73,22 @@ suite('Organize link definitions', () => {
 
 		test(`Should not detach a title on the next line ${title}`, withStore(async (store) => {
 			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
-				`[b] [a]`,
+				`[a] [b]`,
 				``,
+				`[a]: a.md`,
 				`[b]: b.md`,
 				`  ${title}`,
-				`[a]: a.md`,
+			));
+
+			assert.deepStrictEqual(await getOrganizeEdits(store, doc, /* removeUnused */ true), []);
+		}));
+
+		test(`Should not detach a multiline title starting on the next line ${title}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+				`[b]`,
+				``,
+				`[b]: b.md`,
+				`  ${title.replace(' ', '\n  ')}`,
 			));
 
 			assert.deepStrictEqual(await getOrganizeEdits(store, doc, /* removeUnused */ true), []);
@@ -124,13 +138,31 @@ suite('Organize link definitions', () => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`See [guide] and [api].`,
 			``,
-			`[guide]: guide.md`,
 			`[api]: api.md "The API`,
 			`continued"`,
+			`[guide]: guide.md`,
 		));
 
 		assert.deepStrictEqual(await getOrganizeEdits(store, doc, /* removeUnused */ true), []);
 	}));
+
+	for (const trailingText of ['', '\ntext']) {
+		test(`Should sort adjacent multiline definitions ${trailingText ? 'before text' : 'at the end of the document'}`, withStore(async (store) => {
+			const z = joinLines(`[z]:`, `  <a file.md>`, `  "title"`);
+			const a = joinLines(`[a]: a.md`, `  "A title`, `  continued"`);
+			const block = joinLines(z, a);
+			const doc = new InMemoryDocument(workspacePath('test.md'), block + trailingText);
+			const provider = createLinkProvider(store, doc);
+			const [first, second] = (await provider.getLinks(doc)).definitions;
+			// Supply complete ranges even with a parser that only reports the first line.
+			first.source.range.end = doc.positionAt(z.length);
+			second.source.range.end = doc.positionAt(block.length);
+
+			const organizer = new MdOrganizeLinkDefinitionProvider(provider);
+			const edits = await organizer.getOrganizeLinkDefinitionEdits(doc, {}, noopToken);
+			assert.strictEqual(doc.previewEdits(edits), (trailingText ? '\ntext\n\n' : '') + joinLines(a, z));
+		}));
+	}
 
 	test('Should preserve definition syntax when moving to the end', withStore(async (store) => {
 		const definition = `[ref]: <file name.md> "Link title"`;

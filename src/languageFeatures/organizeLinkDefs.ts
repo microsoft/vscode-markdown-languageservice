@@ -10,8 +10,6 @@ import { maxLspUInt } from '../util/number.js';
 import { isEmptyOrWhitespace } from '../util/string.js';
 import { MdLinkProvider } from './documentLinks.js';
 
-const inlineTitlePattern = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))$/;
-
 export class MdOrganizeLinkDefinitionProvider {
 
 	readonly #linkProvider: MdLinkProvider;
@@ -51,24 +49,15 @@ export class MdOrganizeLinkDefinitionProvider {
 
 		const newDefs: string[] = [];
 		for (const def of sortedDefs) {
-			const prefix = `[${def.ref.text}]:`;
-			const target = doc.getText(def.source.range).trimStart().slice(prefix.length).trimStart();
-			const href = def.source.isAngleBracketLink ? `<${def.source.hrefText}>` : def.source.hrefText;
-			const title = target.slice(href.length).trim();
-
-			// The source range only covers one line. Don't move or delete part of a definition.
-			if (!target || !target.startsWith(href) || (title && !inlineTitlePattern.test(title))) {
-				return [];
-			}
-			const nextLine = def.source.range.end.line + 1;
-			if (!title && nextLine < doc.lineCount && inlineTitlePattern.test(getLine(doc, nextLine).trim())) {
+			const text = getDefinitionText(doc, def);
+			if (text === undefined) {
 				return [];
 			}
 
 			if (!options.removeUnused || links.links.some(link => {
 				return link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference && link.href.ref === def.ref.text;
 			})) {
-				newDefs.push(`${prefix} ${target}`);
+				newDefs.push(text);
 			}
 		}
 		const defBlock = newDefs.join('\n');
@@ -108,14 +97,14 @@ export class MdOrganizeLinkDefinitionProvider {
 		let endDef = startDef;
 		for (; i < definitions.length - 1; ++i) {
 			const nextDef = definitions[i + 1];
-			if (nextDef.source.range.start.line === endDef.source.range.start.line + 1) {
+			if (nextDef.source.range.start.line === endDef.source.range.end.line + 1) {
 				endDef = nextDef;
 			} else {
 				break;
 			}
 		}
 
-		yield { startLine: startDef.source.range.start.line, endLine: endDef.source.range.start.line };
+		yield { startLine: startDef.source.range.start.line, endLine: endDef.source.range.end.line };
 		yield* this.#getDefinitionBlockGroups(doc, definitions.slice(i + 1));
 	}
 
@@ -125,12 +114,53 @@ export class MdOrganizeLinkDefinitionProvider {
 		const lines = textAfter.split(/\r\n|\n/g);
 		for (let i = lines.length - 1; i >= 0; --i) {
 			if (!isEmptyOrWhitespace(lines[i])) {
-				return lastDef.source.range.start.line + 1 + i;
+				return lastDef.source.range.end.line + 1 + i;
 			}
 		}
 
-		return lastDef.source.range.start.line;
+		return lastDef.source.range.end.line;
 	}
+}
+
+function getDefinitionText(doc: ITextDocument, def: MdLinkDefinition): string | undefined {
+	const { range, hrefText, isAngleBracketLink } = def.source;
+	const text = doc.getText(range);
+	if (range.start.line !== range.end.line) {
+		return text;
+	}
+
+	const prefix = `[${def.ref.text}]:`;
+	const target = text.trimStart().slice(prefix.length).trimStart();
+	const href = isAngleBracketLink ? `<${hrefText}>` : hrefText;
+	const title = target.slice(href.length).trim();
+
+	// Don't move or delete a definition if its title can continue outside the reported range.
+	if (!target || !target.startsWith(href) || (title && !isTitleLine(title, /* allowContinuation */ false))) {
+		return undefined;
+	}
+	const nextLine = range.end.line + 1;
+	if (!title && nextLine < doc.lineCount && isTitleLine(getLine(doc, nextLine).trim(), /* allowContinuation */ true)) {
+		return undefined;
+	}
+	return `${prefix} ${target}`;
+}
+
+function isTitleLine(text: string, allowContinuation: boolean): boolean {
+	const open = text[0];
+	if (open !== '"' && open !== '\'' && open !== '(') {
+		return false;
+	}
+	const close = open === '(' ? ')' : open;
+	for (let i = 1; i < text.length; i++) {
+		if (text[i] === '\\') {
+			i++;
+		} else if (text[i] === close) {
+			return i === text.length - 1;
+		} else if (open === '(' && text[i] === '(') {
+			return false;
+		}
+	}
+	return allowContinuation;
 }
 
 export function getExistingDefinitionBlock(doc: ITextDocument, orderedDefinitions: readonly MdLinkDefinition[]): { startLine: number, endLine: number } | undefined {
@@ -145,14 +175,14 @@ export function getExistingDefinitionBlock(doc: ITextDocument, orderedDefinition
 		let prevDef = lastDef;
 		for (let i = orderedDefinitions.length - 1; i >= 0; --i) {
 			const def = orderedDefinitions[i];
-			if (def.source.range.start.line < prevDef.source.range.start.line - 1) {
+			if (def.source.range.end.line < prevDef.source.range.start.line - 1) {
 				break;
 			}
 			prevDef = def;
 		}
 		return {
 			startLine: prevDef.source.range.start.line,
-			endLine: lastDef.source.range.start.line
+			endLine: lastDef.source.range.end.line
 		};
 	}
 

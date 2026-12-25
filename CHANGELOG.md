@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
+
 ## 0.5.0 — June 9, 2026
 - Highlights from previous releases:
 	- HTML id support.

@@ -474,6 +474,44 @@ suite('Diagnostic Computer', () => {
 		]);
 	}));
 
+	test('Should match duplicate definitions across whitespace and Unicode case variants', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`[one][a b] [two][STRASSE]`,
+			``,
+			`[a  b]: https://example.com/1`,
+			`[a\tb]: https://example.com/2`,
+			`[stra\u00dfe]: https://example.com/3`,
+			`[STRASSE]: https://example.com/4`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace);
+		assertDiagnosticsEqual(diagnostics, [
+			lsp.Range.create(2, 1, 2, 5),
+			lsp.Range.create(3, 1, 3, 4),
+			lsp.Range.create(4, 1, 4, 7),
+			lsp.Range.create(5, 1, 5, 8),
+		]);
+	}));
+
+	for (const [name, first, second] of [
+		['composed and decomposed accents', 'caf\u00e9', 'cafe\u0301'],
+		['dotless i and I', '\u0131', 'I'],
+		['non-breaking and regular spaces', 'a\u00a0b', 'a b'],
+	]) {
+		test(`Should not report ${name} as duplicate definitions`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				`[one][${first}] [two][${second}]`,
+				``,
+				`[${first}]: https://example.com/1`,
+				`[${second}]: https://example.com/2`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
+		}));
+	}
+
 	test('Should not mark image reference as unused (#131)', withStore(async (store) => {
 		const docUri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(docUri, joinLines(

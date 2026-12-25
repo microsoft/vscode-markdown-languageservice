@@ -74,6 +74,21 @@ suite('Definitions', () => {
 		);
 	}));
 
+	test('Should find the first matching label without composing Unicode accents', withStore(async (store) => {
+		const docUri = workspacePath('doc.md');
+		const doc = new InMemoryDocument(docUri, joinLines(
+			`[link][cafe\u0301 STRASSE]`,
+			``,
+			`[caf\u00e9 STRASSE]: https://example.com/1`,
+			`[cafe\u0301  stra\u00dfe]: https://example.com/2`,
+			`[cafe\u0301 STRASSE]: https://example.com/3`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const defs = await getDefinition(store, doc, { line: 0, character: 8 }, workspace);
+		assertDefinitionsEqual(defs!, { uri: docUri, line: 3 });
+	}));
+
 	test('Should find definition links using shorthand', withStore(async (store) => {
 		const docUri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(docUri, joinLines(

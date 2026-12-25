@@ -77,7 +77,7 @@ export interface DiagnosticOptions {
 	readonly validateDuplicateLinkDefinitions: DiagnosticLevel | undefined;
 
 	/**
-	 * Glob of links that should not be validated.
+	 * Globs of link destinations and reference labels (without brackets) that should not be validated.
 	 */
 	readonly ignoreLinks: readonly string[];
 }
@@ -259,7 +259,10 @@ export class DiagnosticComputer {
 		}
 
 		for (const link of links) {
-			if (link.href.kind === HrefKind.Reference && !definitions.lookup(link.href.ref)) {
+			if (link.href.kind === HrefKind.Reference
+				&& !definitions.lookup(link.href.ref)
+				&& !this.#isIgnoredLink(options, link.href.ref, { nocase: true, nonegate: true })
+			) {
 				yield {
 					code: DiagnosticCode.link_noSuchReferences,
 					message: l10n.t('No link definition found: \'{0}\'', link.href.ref),
@@ -432,8 +435,8 @@ export class DiagnosticComputer {
 		return this.#workspace.hasMarkdownDocument(resolvedHrefPath) || looksLikeMarkdownUri(this.#configuration, resolvedHrefPath);
 	}
 
-	#isIgnoredLink(options: DiagnosticOptions, link: string): boolean {
-		return options.ignoreLinks.some(glob => picomatch.isMatch(link, glob));
+	#isIgnoredLink(options: DiagnosticOptions, link: string, matchOptions?: picomatch.PicomatchOptions): boolean {
+		return options.ignoreLinks.some(glob => picomatch.isMatch(link, glob, matchOptions));
 	}
 }
 

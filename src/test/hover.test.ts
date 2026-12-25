@@ -73,6 +73,38 @@ suite('Hover', () => {
 		assert.ok(!await getHover(store, doc, { line: 0, character: 19 }, workspace));
 	}));
 
+	test('Should show the first matching reference definition as literal text', withStore(async (store) => {
+		const definition = '[Guide]: <docs/my guide.md> "Read `this`"';
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[read][guide]',
+			'[Guide]',
+			'[GUIDE][]',
+			'[missing]',
+			'',
+			definition,
+			'[guide]: other.md',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		for (const [line, start] of [[0, 7], [1, 1], [2, 1]]) {
+			const hover = await getHover(store, doc, { line, character: start + 1 }, workspace);
+			assert.ok(hover);
+			assert.deepStrictEqual(hover.contents, { kind: lsp.MarkupKind.PlainText, value: definition });
+			assertRangeEqual(lsp.Range.create(line, start, line, start + 5), hover.range!);
+		}
+		assert.strictEqual(await getHover(store, doc, { line: 0, character: 2 }, workspace), undefined);
+		assert.strictEqual(await getHover(store, doc, { line: 3, character: 2 }, workspace), undefined);
+	}));
+
+	test('Should include a reference destination on the next line', withStore(async (store) => {
+		const definition = '[guide]:\r\n  <my guide.md> "Guide"';
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '[guide]\r\n\r\n' + definition);
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const hover = await getHover(store, doc, { line: 0, character: 2 }, workspace);
+		assert.deepStrictEqual(hover?.contents, { kind: lsp.MarkupKind.PlainText, value: definition });
+	}));
+
 	test('Should return image hover on MD image path', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`![img](./cat.png)`,

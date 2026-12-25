@@ -93,6 +93,68 @@ suite('Update pasted links', () => {
 		assert.strictEqual(resultDocText, joinLines('![](sub/img.png "title")'));
 	}));
 
+	test('Should encode rebased path segments without changing queries, fragments or titles', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('a b/close)dir/hash#dir/query?dir/percent%20dir/doc.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = '[link](img%201.png?size=2#part%201 "title") [next](<other.md#>)';
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+
+		const prefix = 'a%20b/close%29dir/hash%23dir/query%3Fdir/percent%2520dir/';
+		assert.strictEqual(result, `[link](${prefix}img%201.png?size=2#part%201 "title") [next](<${prefix}other.md#>)`);
+	}));
+
+	test('Should preserve Markdown escapes and character references in pasted destinations', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('new dir/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = String.raw`[a](file\_name.md) [b](x\(1\).png) [c](<a\<b\>.png>) [d](a&amp;b.md)`;
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, String.raw`[a](new%20dir/file\_name.md) [b](new%20dir/x\(1\).png) [c](<new%20dir/a\<b\>.png>) [d](new%20dir/a&amp;b.md)`);
+	}));
+
+	test('Should not treat numeric HTML character references as fragments', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const sameDir = new InMemoryDocument(workspacePath('sub/target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo, sameDir]));
+		const text = '<a href="Bob&#39;s.md?x=1&amp;y=2#intro">link</a>';
+		const edits = [lsp.TextEdit.insert(lsp.Position.create(0, 0), text)];
+
+		assert.strictEqual(await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, edits, workspace),
+			'<a href="sub/Bob&#39;s.md?x=1&amp;y=2#intro">link</a>');
+		assert.strictEqual(await applyUpdateLinksEdits(store, { copyFrom, pasteTo: sameDir }, edits, workspace), undefined);
+	}));
+
+	test('Should rebase paths with encoded directory separators', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('sub/target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), '[link](sub%2Ffile.md#section)'),
+		], workspace);
+		assert.strictEqual(result, '[link](file.md#section)');
+	}));
+
+	test('Should keep separate paste ranges intact when encoding HTML and Markdown links', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('a#b/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), 'first\nsecond');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), '<img src="photo.png">'),
+			lsp.TextEdit.insert(lsp.Position.create(1, 0), '[link](doc.md#intro)'),
+		], workspace);
+		assert.strictEqual(result, '<img src="a%23b/photo.png">first\n[link](a%23b/doc.md#intro)second');
+	}));
+
 	test(`Should noop if relative link isn't actually rewritten`, withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines());
 		const workspace = store.add(new InMemoryWorkspace([doc]));

@@ -50,7 +50,7 @@ class InlineRanges {
 export class NoLinkRanges {
 	public static compute(tokens: readonly Token[], document: ITextDocument): NoLinkRanges {
 		const multiline = tokens
-			.filter(t => (t.type === 'code_block' || t.type === 'fence' || t.type === 'html_block') && !!t.map)
+			.filter(t => (t.type === 'code_block' || t.type === 'fence' || t.type === 'html_block' || t.type === 'front_matter') && !!t.map)
 			.map(t => ({ type: t.type, range: t.map as [number, number] }));
 
 		const inlineRanges = InlineRanges.create();

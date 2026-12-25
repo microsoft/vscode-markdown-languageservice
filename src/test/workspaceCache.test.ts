@@ -84,6 +84,34 @@ suite('Workspace Cache', () => {
 		}
 	}));
 
+	test('Should cancel only the replaced computation and load its replacement lazily', withStore(async (store) => {
+		const old = new InMemoryDocument(workspacePath('doc.md'), 'old');
+		const other = new InMemoryDocument(workspacePath('other.md'), 'other');
+		const workspace = store.add(new InMemoryWorkspace([old, other]));
+		const started: string[] = [];
+		const cancelled: string[] = [];
+		const cache = store.add(new MdWorkspaceInfoCache<string>(workspace, async (doc, token) => {
+			started.push(doc.getText());
+			return new Promise<string>(resolve => {
+				token.onCancellationRequested(() => {
+					cancelled.push(doc.getText());
+					resolve('cancelled');
+				});
+				if (doc !== old) {
+					resolve(doc.getText());
+				}
+			});
+		}));
+
+		const pending = cache.getForDocs([old, other]);
+		workspace.updateDocument(new InMemoryDocument(old.$uri, 'new'));
+		assert.deepStrictEqual(cancelled, ['old']);
+		assert.deepStrictEqual(started, ['old', 'other']);
+		assert.deepStrictEqual(await pending, ['new', 'other']);
+		assert.deepStrictEqual(await cache.values(), ['new', 'other']);
+		assert.deepStrictEqual(started, ['old', 'other', 'new']);
+	}));
+
 	test('Should cancel computation when document is deleted', withStore(async (_store) => {
 		const docUri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(docUri, 'abc');

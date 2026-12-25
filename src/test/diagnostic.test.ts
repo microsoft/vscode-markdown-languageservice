@@ -249,6 +249,21 @@ suite('Diagnostic Computer', () => {
 		assertDiagnosticsEqual(diagnostics, []);
 	}));
 
+	test('ignoreLinks should match missing reference labels without hiding other warnings', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[TOC]',
+			'[see][custom-note]',
+			'[custom-tip][]',
+			'[TOC][missing]',
+			'[toc]',
+			'[see][!NOTE]',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { ignoreLinks: ['TOC', 'custom-*', '!NOTE'] });
+		assertDiagnosticsEqual(diagnostics, [lsp.Range.create(3, 6, 3, 13)]);
+	}));
+
 	test('ignoreLinks should support ignoring header', withStore(async (store) => {
 		const doc1 = new InMemoryDocument(workspacePath('doc1.md'), joinLines(
 			`![i](#no-such)`,

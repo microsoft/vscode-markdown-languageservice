@@ -44,7 +44,7 @@ Currently supported language features:
 	- Path links
 	- Reference links
 
-- Hover previews for images and videos
+- Hover previews for images, videos, and reference link definitions
 
 - Find all references
 

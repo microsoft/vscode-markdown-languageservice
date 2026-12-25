@@ -6,7 +6,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { HrefKind, LinkDefinitionSet, MdLinkDefinition } from '../types/documentLink.js';
 import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument.js';
-import { isBefore, isBeforeOrEqual } from '../types/position.js';
+import { comparePosition, isBefore, isBeforeOrEqual } from '../types/position.js';
 import { rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { removeNewUriExtIfNeeded } from '../util/mdLinks.js';
@@ -138,12 +138,9 @@ export class MdUpdatePastedLinksProvider {
 					continue;
 				}
 
-				let newHrefText = newPathText;
-				if (link.source.hrefFragmentRange) {
-					newHrefText += '#' + link.href.fragment;
-				}
-
-				if (link.source.hrefText !== newHrefText) {
+				const hrefText = editedDoc.getText(link.source.hrefRange);
+				const newHrefText = rebaseHref(hrefText, link.source.hrefText, newPathText);
+				if (hrefText !== newHrefText) {
 					rewriteLinksEdits.push(lsp.TextEdit.replace(link.source.hrefRange, newHrefText));
 				}
 			}
@@ -153,6 +150,9 @@ export class MdUpdatePastedLinksProvider {
 		if (!rewriteLinksEdits.length && !newDefinitionsToAdd.length) {
 			return;
 		}
+
+		// Links are collected by kind, but paste offsets must be adjusted in document order.
+		rewriteLinksEdits.sort((a, b) => comparePosition(a.range.start, b.range.start));
 
 		// Generate a minimal set of edits for the pastes
 		const outEdits: lsp.TextEdit[] = [];
@@ -223,6 +223,29 @@ export class MdUpdatePastedLinksProvider {
 
 		return pastedRanges;
 	}
+}
+
+function rebaseHref(rawHref: string, href: string, newPath: string): string {
+	// Keep unchanged segments in their original spelling, including Markdown escapes,
+	// HTML character references, and any query or fragment.
+	const rawPath = /^(?:&#(?:\d+|x[\da-f]+);|[^?#])*/i.exec(rawHref)![0];
+	const rawSegments = rawPath.split('/');
+	const original = URI.parse(`vscode-resource:${href}`).path.split('/');
+	const rebased = newPath.split('/');
+	// An encoded slash can change the segment count. In that case serialize the entire path.
+	let common = 0;
+	if (rawSegments.length === original.length) {
+		while (common < original.length && original.at(-1 - common) === rebased.at(-1)) {
+			rebased.pop();
+			common++;
+		}
+	}
+
+	// The ./ prefix prevents the URI serializer treating a leading "A:" as a drive letter.
+	const uri = URI.from({ scheme: 'vscode-resource', path: './' + rebased.join('/') });
+	const prefix = uri.toString().slice('vscode-resource:./'.length);
+	const suffix = rawSegments.slice(rawSegments.length - common).join('/');
+	return prefix + (prefix && suffix ? '/' : '') + suffix + rawHref.slice(rawPath.length);
 }
 
 function computeEditLengthChange(edit: lsp.TextEdit, editedDoc: InMemoryDocument) {

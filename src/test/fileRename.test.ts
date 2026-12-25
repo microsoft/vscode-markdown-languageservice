@@ -6,6 +6,7 @@
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration, LsConfiguration, PreferredMdPathExtensionStyle } from '../config.js';
+import { createLanguageService } from '../index.js';
 import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
 import { FileRenameResponse, MdFileRenameProvider } from '../languageFeatures/fileRename.js';
 import { MdReferencesProvider } from '../languageFeatures/references.js';
@@ -61,6 +62,30 @@ function assertEditsEqual(actualEdit: lsp.WorkspaceEdit, ...expectedTextEdits: R
 }
 
 suite('File Rename', () => {
+
+	test('Rename should not drop links when a document changes during parsing', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '[a](old.png)');
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const engine = createNewMarkdownEngine();
+		const service = store.add(createLanguageService({
+			workspace,
+			logger: nulLogger,
+			parser: {
+				...engine,
+				async tokenize(document) {
+					if (document === doc) {
+						workspace.updateDocument(new InMemoryDocument(doc.$uri, 'text\n[a](old.png)'));
+					}
+					return engine.tokenize(document);
+				},
+			},
+		}));
+
+		const response = await service.getRenameFilesInWorkspaceEdit([{ oldUri: workspacePath('old.png'), newUri: workspacePath('new.png') }], noopToken);
+		assertEditsEqual(response!.edit, {
+			uri: doc.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(1, 4, 1, 11), 'new.png')]
+		});
+	}));
 
 	test('Rename file should update links', withStore(async (store) => {
 		const uri = workspacePath('doc.md');

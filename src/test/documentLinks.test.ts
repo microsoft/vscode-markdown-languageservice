@@ -344,6 +344,27 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should ignore links in parser-identified front matter but not in the body', async () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'---',
+			'categories: [one, two]',
+			'tags: [tag]',
+			'---',
+			'[tag]',
+		));
+		const workspace = new InMemoryWorkspace([doc]);
+		const computer = new MdLinkComputer({
+			...createNewMarkdownEngine(),
+			async tokenize() {
+				return [{ type: 'front_matter', map: [0, 4], markup: '---', content: '', children: null }];
+			},
+		}, workspace);
+
+		assertLinksEqual(await computer.getAllLinks(doc, noopToken), [
+			{ range: lsp.Range.create(4, 1, 4, 4), sourceText: 'tag' },
+		]);
+	});
+
 	test('Should not consider links in code fenced with backticks', async () => {
 		const links = await getLinksForText(joinLines(
 			'```',

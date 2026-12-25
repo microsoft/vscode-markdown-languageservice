@@ -191,11 +191,17 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 	}
 
 	#update(document: ITextDocument): void {
-		// TODO: cancel old request?
+		const uri = getDocUri(document);
+		this.#cancelComputation(uri);
 
 		const cts = new CancellationTokenSource();
-		this.#cache.set(getDocUri(document), {
-			value: lazy(() => this.#getValue(document, cts.token)),
+		this.#cache.set(uri, {
+			value: lazy(async () => {
+				const result = await this.#getValue(document, cts.token);
+				// A cancelled parse may return no links. Don't lose this file from an active workspace edit.
+				const current = this.#cache.get(uri);
+				return current && current.cts !== cts ? current.value.value : result;
+			}),
 			cts
 		});
 	}
@@ -205,11 +211,15 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 	}
 
 	#onDidDeleteDocument(resource: URI) {
+		this.#cancelComputation(resource);
+		this.#cache.delete(resource);
+	}
+
+	#cancelComputation(resource: URI) {
 		const entry = this.#cache.get(resource);
 		if (entry) {
 			entry.cts.cancel();
 			entry.cts.dispose();
-			this.#cache.delete(resource);
 		}
 	}
 }

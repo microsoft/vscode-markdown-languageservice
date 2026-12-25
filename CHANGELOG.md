@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- Show reference link definitions on hover.
+- Skip link detection in front matter identified by the Markdown parser.
+- Apply `ignoreLinks` patterns to missing reference labels.
+- Preserve link targets and surrounding text when rebasing pasted Markdown and HTML links.
+- Cancel superseded workspace cache computations when a document changes.
+
 ## 0.5.0 — June 9, 2026
 - Highlights from previous releases:
 	- HTML id support.

@@ -206,7 +206,7 @@ const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
 /**
  * Matches `[text]: link`
  */
-const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<]\S*|<(?:\\[<>]|[^<>])+>)/gm;
+const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*(?:\r?\n[\t ]*)?)([^\s<]\S*|<(?:\\[<>]|[^<>\r\n])+>)/gm;
 
 /**
  * The place a document link links to.
@@ -430,14 +430,13 @@ export class MdLinkComputer {
 				continue;
 			}
 
-			const hrefStart = translatePosition(linkStart, { characterDelta: pre.length + (isAngleBracketLink ? 1 : 0) });
+			const hrefStart = document.positionAt(offset + pre.length + (isAngleBracketLink ? 1 : 0));
 			const hrefEnd = translatePosition(hrefStart, { characterDelta: linkText.length });
 			const hrefRange = { start: hrefStart, end: hrefEnd };
 
 			const refStart = translatePosition(linkStart, { characterDelta: 1 });
 			const refRange: lsp.Range = { start: refStart, end: translatePosition(refStart, { characterDelta: reference.length }) };
-			const line = getLine(document, linkStart.line);
-			const linkEnd = translatePosition(linkStart, { characterDelta: line.length });
+			const linkEnd = lsp.Position.create(hrefEnd.line, getLine(document, hrefEnd.line).length);
 			yield {
 				kind: MdLinkKind.Definition,
 				source: {

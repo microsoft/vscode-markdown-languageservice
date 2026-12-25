@@ -716,6 +716,24 @@ suite('Rename', () => {
 			});
 		}));
 
+		test('Rename should edit each bracketed URI destination only once', withStore(async (store) => {
+			const uri = workspacePath('doc.md');
+			const doc = new InMemoryDocument(uri, joinLines(
+				`[a](<web-demo:one>)`,
+				`[b]: <web-demo:one>`,
+				`<web-demo:one>`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 8 }, 'web-demo:two', workspace);
+			assertEditsEqual(edit!, {
+				uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(0, 5, 0, 17), 'web-demo:two'),
+					lsp.TextEdit.replace(lsp.Range.create(1, 6, 1, 18), 'web-demo:two'),
+					lsp.TextEdit.replace(lsp.Range.create(2, 1, 2, 13), 'web-demo:two'),
+				]
+			});
+		}));
+
 		test('Rename on definition path should update all references to path', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(

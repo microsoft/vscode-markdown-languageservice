@@ -32,8 +32,9 @@ function createHref(
 	link: string,
 	workspace: IWorkspace,
 ): ExternalHref | InternalHref | undefined {
-	if (/^[a-z\-][a-z0-9+.-]*:/i.test(link)) {
-		// Looks like a uri; URI.parse also validates the scheme.
+	// Keep drive paths such as C:/notes.md internal, but allow single-letter schemes like x://host.
+	const isDrivePath = /^[a-z]:(?:\\|\/(?!\/))/i.test(link);
+	if (!isDrivePath && /^[a-z][a-z0-9+.-]*:/i.test(link)) {
 		try {
 			return { kind: HrefKind.External, uri: URI.parse(tryDecodeUri(link)) };
 		} catch (e) {
@@ -206,7 +207,7 @@ const autoLinkPattern = /(?<!\\)\<([a-z][a-z0-9+.-]{1,31}:[^\>\s]+)\>/gi;
 /**
  * Matches `[text]: link`
  */
-const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<]\S*|<(?:\\[<>]|[^<>])+>)/gm;
+const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<\s]\S*|<(?:\\[<>]|[^<>])+>)/gm;
 
 /**
  * The place a document link links to.
@@ -241,11 +242,16 @@ export class MdLinkComputer {
 		const noLinkRanges = NoLinkRanges.compute(tokens, document);
 
 		const inlineLinks = Array.from(this.#getInlineLinks(document, noLinkRanges));
+		const definitions = Array.from(this.#getLinkDefinitions(document, noLinkRanges));
+		const noAutoLinkRanges = noLinkRanges.concatInline([
+			...inlineLinks.map(link => link.source.targetRange),
+			...definitions.map(link => link.source.range),
+		]);
 		return [
 			...inlineLinks,
 			...this.#getReferenceLinks(document, noLinkRanges.concatInline(inlineLinks.map(x => x.source.range))),
-			...this.#getLinkDefinitions(document, noLinkRanges),
-			...this.#getAutoLinks(document, noLinkRanges),
+			...definitions,
+			...this.#getAutoLinks(document, noAutoLinkRanges),
 			...this.#getHtmlLinks(document, noLinkRanges),
 		];
 	}
@@ -281,7 +287,9 @@ export class MdLinkComputer {
 		for (const match of text.matchAll(autoLinkPattern)) {
 			const linkOffset = (match.index ?? 0);
 			const linkStart = document.positionAt(linkOffset);
-			if (noLinkRanges.contains(linkStart)) {
+			const hrefStart = translatePosition(linkStart, { characterDelta: 1 });
+			// Check inside the brackets so a preceding excluded range does not hide an adjacent autolink.
+			if (noLinkRanges.contains(hrefStart)) {
 				continue;
 			}
 
@@ -292,7 +300,6 @@ export class MdLinkComputer {
 			}
 
 			const linkEnd = translatePosition(linkStart, { characterDelta: match[0].length });
-			const hrefStart = translatePosition(linkStart, { characterDelta: 1 });
 			const hrefEnd = translatePosition(hrefStart, { characterDelta: link.length });
 			const hrefRange = { start: hrefStart, end: hrefEnd };
 			yield {

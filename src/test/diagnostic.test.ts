@@ -88,6 +88,16 @@ suite('Diagnostic Computer', () => {
 		assertDiagnosticsEqual(diagnostics, []);
 	}));
 
+	test('Should resolve reference definitions with a hyphen-leading filename', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`[notes]`,
+			``,
+			`[notes]: -1:notes.md`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc, workspacePath('-1:notes.md')]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
+	}));
+
 	test('Should generate diagnostics for links to header that does not exist in current file', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`[good](#good-header)`,

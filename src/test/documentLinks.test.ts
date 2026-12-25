@@ -81,12 +81,26 @@ suite('Link computer', () => {
 	}
 
 	test('Should keep scheme-like relative paths internal', async () => {
-		for (const href of ['./git+ssh:notes.md', 'folder/web.v1:notes.md']) {
+		for (const href of ['./git+ssh:notes.md', 'folder/web.v1:notes.md', '-1:notes.md']) {
 			const links = await getLinksForText(`[text](${href})`);
 			assert.strictEqual(links.length, 1);
 			assert.ok(links[0].href.kind === HrefKind.Internal);
 			assert.strictEqual(links[0].href.path.toString(), workspacePath(href).toString());
 		}
+	});
+
+	test('Should distinguish Windows drive paths from single-letter URI schemes', async () => {
+		const links = await getLinksForText(String.raw`[a](C:/notes/todo.md) [b](c:\notes\todo.md) [c](x:hello) [d](x://example.com)`);
+		assert.deepStrictEqual(links.map(link => link.href.kind), [HrefKind.Internal, HrefKind.Internal, HrefKind.External, HrefKind.External]);
+	});
+
+	test('Should only treat standalone angle brackets as autolinks', async () => {
+		const links = await getLinksForText(joinLines(
+			`[read](<web-demo:one> "see <web-demo:title>")<web-demo:two>`,
+			`[ref]: <web-demo:three>`,
+			'`code` [<web-demo:label>](local.md)',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['web-demo:one', 'local.md', 'web-demo:three', 'web-demo:two', 'web-demo:label']);
 	});
 
 	test('Should detect basic workspace links', async () => {

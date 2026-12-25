@@ -19,7 +19,8 @@ class InlineRanges {
 	readonly #map: Map</* line number */ number, lsp.Range[]>;
 
 	private constructor(data?: ReadonlyMap<number, lsp.Range[]>) {
-		this.#map = new Map(data);
+		// Independent exclusions for references and autolinks must not share mutable line arrays.
+		this.#map = new Map(data && Array.from(data, ([line, ranges]) => [line, ranges.slice()]));
 	}
 
 	public get(line: number): lsp.Range[] {

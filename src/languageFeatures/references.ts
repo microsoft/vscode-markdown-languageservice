@@ -7,7 +7,7 @@ import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { MdTableOfContentsProvider, TocHeaderEntry, TocHtmlIdEntry } from '../tableOfContents.js';
-import { HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { findLinkAtPosition, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
 import { areRangesEqual, modifyRange, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
@@ -96,23 +96,31 @@ export class MdReferencesProvider extends Disposable {
 	public async getReferencesAtPosition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
 		this.#logger.log(LogLevel.Debug, 'ReferencesProvider.getReferencesAtPosition', { document: document.uri, version: document.version });
 
+		const [docLinks] = await this.#linkCache.getForDocs([document]);
+		if (token.isCancellationRequested) {
+			return [];
+		}
+
+		const link = findLinkAtPosition(docLinks, position);
+		if (link) {
+			if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
+				return Array.from(this.#getReferencesToLinkReference(docLinks, link.ref.text, { resource: getDocUri(document), range: link.ref.range }));
+			}
+			return this.#getReferencesToLink(docLinks, link, position, token);
+		}
+
 		const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
 		const header = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
-		if (header) {
-			if (header.kind === 'header') {
-				return this.#getReferencesToHeader(document, header, token);
-			} else if (header.kind === 'html-id') {
-				return this.#getReferencesToHtmlId(document, header, token);
-			} else {
-				return [];
-			}
-		} else {
-			return this.#getReferencesToLinkAtPosition(document, position, token);
+		if (header?.kind === 'header') {
+			return this.getReferencesToHeader(document, header, token);
+		} else if (header?.kind === 'html-id') {
+			return this.#getReferencesToHtmlId(document, header, token);
 		}
+		return [];
 	}
 
 	public async getReferencesToFileInWorkspace(resource: URI, token: lsp.CancellationToken): Promise<MdReference[]> {
@@ -126,7 +134,7 @@ export class MdReferencesProvider extends Disposable {
 		return Array.from(this.#findLinksToFile(resource, allLinksInWorkspace, undefined));
 	}
 
-	async #getReferencesToHeader(document: ITextDocument, header: TocHeaderEntry, token: lsp.CancellationToken): Promise<MdReference[]> {
+	public async getReferencesToHeader(document: ITextDocument, header: TocHeaderEntry, token: lsp.CancellationToken): Promise<MdReference[]> {
 		const links = await this.#getAllLinksInWorkspace();
 		if (token.isCancellationRequested) {
 			return [];
@@ -193,30 +201,6 @@ export class MdReferencesProvider extends Disposable {
 		}
 
 		return references;
-	}
-
-	async #getReferencesToLinkAtPosition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
-		const docLinks = (await this.#linkCache.getForDocs([document]))[0];
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
-		for (const link of docLinks) {
-			if (link.kind === MdLinkKind.Definition) {
-				// We could be in either the ref name or the definition
-				if (rangeContains(link.ref.range, position)) {
-					return Array.from(this.#getReferencesToLinkReference(docLinks, link.ref.text, { resource: getDocUri(document), range: link.ref.range }));
-				} else if (rangeContains(link.source.hrefRange, position)) {
-					return this.#getReferencesToLink(docLinks, link, position, token);
-				}
-			} else {
-				if (rangeContains(link.source.hrefRange, position)) {
-					return this.#getReferencesToLink(docLinks, link, position, token);
-				}
-			}
-		}
-
-		return [];
 	}
 
 	async #getReferencesToLink(docLinks: Iterable<MdLink>, sourceLink: MdLink, triggerPosition: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {

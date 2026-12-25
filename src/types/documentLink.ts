@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import * as lsp from 'vscode-languageserver-protocol';
 import { URI } from '../util/vscodeUri.js';
+import { rangeContains } from './range.js';
 
 export enum HrefKind {
 	External,
@@ -125,6 +126,10 @@ export interface MdAutoLink {
 
 export type MdLink = MdInlineLink | MdLinkDefinition | MdAutoLink;
 
+export function findLinkAtPosition(links: readonly MdLink[], position: lsp.Position): MdLink | undefined {
+	return links.find(link => rangeContains(link.source.hrefRange, position)
+		|| (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)));
+}
 
 /**
  * A map that lets you look up definitions by reference name.

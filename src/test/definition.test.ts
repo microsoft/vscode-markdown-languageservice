@@ -48,6 +48,20 @@ function assertDefinitionsEqual(actualDef: lsp.Definition, ...expectedDefs: { ur
 }
 
 suite('Definitions', () => {
+	test('Should follow a link destination inside a Setext heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo',
+			'[see](#target)',
+			'===',
+			'',
+			'# Target',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const defs = await getDefinition(store, doc, { line: 1, character: 8 }, workspace);
+		assertDefinitionsEqual(defs!, { uri: doc.$uri, line: 4 });
+	}));
+
 	test('Should not return definition when on link text', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`[ref](#abc)`,

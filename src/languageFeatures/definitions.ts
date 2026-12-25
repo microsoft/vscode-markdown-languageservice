@@ -5,7 +5,7 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { findLinkAtPosition, HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { rangeContains } from '../types/range.js';
 import { ITextDocument } from '../types/textDocument.js';
 import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
@@ -31,32 +31,24 @@ export class MdDefinitionProvider {
 	}
 
 	async provideDefinition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
-		const toc = await this.#tocProvider.getForDocument(document);
+		const [docLinks] = await this.#linkCache.getForDocs([document]);
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
-		const entryAtPosition = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
-		if (entryAtPosition) {
-			return entryAtPosition.declarationLocation;
-		}
-
-		return this.#getDefinitionOfLinkAtPosition(document, position, token);
-	}
-
-	async #getDefinitionOfLinkAtPosition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
-		const docLinks = (await this.#linkCache.getForDocs([document]))[0];
-
-		for (const link of docLinks) {
+		const link = findLinkAtPosition(docLinks, position);
+		if (link) {
 			if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
 				return this.#getDefinitionOfRef(link.ref.text, docLinks);
 			}
-			if (rangeContains(link.source.hrefRange, position)) {
-				return this.#getDefinitionOfLink(link, docLinks, token);
-			}
+			return this.#getDefinitionOfLink(link, docLinks, token);
 		}
 
-		return undefined;
+		const toc = await this.#tocProvider.getForDocument(document);
+		if (token.isCancellationRequested) {
+			return [];
+		}
+		return toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position))?.declarationLocation;
 	}
 
 	async #getDefinitionOfLink(sourceLink: MdLink, allLinksInFile: readonly MdLink[], token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {

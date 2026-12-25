@@ -219,6 +219,83 @@ suite('Rename', () => {
 			assert.strictEqual(doc.previewEdits(change.edits), '> Bar\r\n> ===\r\n\r\n# Bar\r\n\r\n[one](#bar) [two](#bar-1)');
 		}));
 
+		test('Rename should cancel if the new Setext title stops being a heading', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'Foo',
+				'===',
+				'',
+				'# Bar',
+				'# Baz',
+				'[one](#foo) [two](#bar) [three](#baz)',
+			));
+			const other = new InMemoryDocument(workspacePath('other.md'), '[one](doc.md#foo) [two](doc.md#bar)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+
+			const edit = await getRenameEdits(store, other, { line: 0, character: 14 }, '---', workspace);
+			assert.strictEqual(edit, undefined);
+		}));
+
+		test('Rename should cancel if a later heading is lost', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# Foo', '# Bar'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 2 }, 'New\n```', workspace);
+			assert.strictEqual(edit, undefined);
+		}));
+
+		test('Rename should match later headings by line even if a new heading is inserted', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# Foo', '# Bar', '[later](#bar)'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 2 }, 'New\n# Bar', workspace);
+			const change = edit!.documentChanges![0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines('# New', '# Bar', '# Bar', '[later](#bar-1)'));
+		}));
+
+		test('Rename should skip self and duplicate links inside the replaced title only', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'Foo',
+				'[Self](#fooselfmore)[More](#bar)',
+				'===',
+				'',
+				'# Bar',
+				'[one](#fooselfmore) [two](#bar)',
+				'<span id="other"></span>',
+			));
+			const other = new InMemoryDocument(workspacePath('other.md'), '[one](doc.md#fooselfmore) [two](doc.md#bar)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 1 }, 'Bar', workspace);
+			const changes = edit!.documentChanges!.filter(lsp.TextDocumentEdit.is);
+			assert.strictEqual(doc.previewEdits(changes.find(change => change.textDocument.uri === doc.uri)!.edits),
+				joinLines('Bar', '===', '', '# Bar', '[one](#bar) [two](#bar-1)', '<span id="other"></span>'));
+			assert.strictEqual(other.previewEdits(changes.find(change => change.textDocument.uri === other.uri)!.edits),
+				'[one](doc.md#bar) [two](doc.md#bar-1)');
+		}));
+
+		test('Rename on a link in a Setext continuation should target the linked heading', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'Foo',
+				'[see](#target)',
+				'===',
+				'',
+				'# Target',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = lsp.Position.create(1, 8);
+
+			const info = await prepareRename(store, doc, position, workspace);
+			assert.strictEqual(info?.placeholder, 'Target');
+			const edit = await getRenameEdits(store, doc, position, 'New Name', workspace);
+			assertEditsEqual(edit!, {
+				uri: doc.$uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(4, 2, 4, 8), 'New Name'),
+					lsp.TextEdit.replace(lsp.Range.create(1, 7, 1, 13), 'new-name'),
+				]
+			});
+		}));
+
 		test('Rename on header should include trailing # that is part of header text', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(

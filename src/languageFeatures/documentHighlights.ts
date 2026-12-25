@@ -6,7 +6,7 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
-import { HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { findLinkAtPosition, HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
 import { modifyRange, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
@@ -43,12 +43,13 @@ export class MdDocumentHighlightProvider {
 			return [];
 		}
 
-		const header = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
-		if (header) {
-			return [...this.#getHighlightsForHeader(document, header, links, toc)];
+		const link = findLinkAtPosition(links, position);
+		if (link) {
+			return [...this.#getHighlightsForLink(document, position, link, links, toc)];
 		}
 
-		return [...this.#getHighlightsForLinkAtPosition(document, position, links, toc)];
+		const header = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
+		return header ? [...this.#getHighlightsForHeader(document, header, links, toc)] : [];
 	}
 
 	*#getHighlightsForHeader(document: ITextDocument, header: TocEntry, links: readonly MdLink[], toc: TableOfContents): Iterable<lsp.DocumentHighlight> {
@@ -69,12 +70,7 @@ export class MdDocumentHighlightProvider {
 		}
 	}
 
-	#getHighlightsForLinkAtPosition(document: ITextDocument, position: lsp.Position, links: readonly MdLink[], toc: TableOfContents): Iterable<lsp.DocumentHighlight> {
-		const link = links.find(link => rangeContains(link.source.hrefRange, position) || (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)));
-		if (!link) {
-			return [];
-		}
-
+	#getHighlightsForLink(document: ITextDocument, position: lsp.Position, link: MdLink, links: readonly MdLink[], toc: TableOfContents): Iterable<lsp.DocumentHighlight> {
 		if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
 			// We are on the reference text inside the link definition
 			return this.#getHighlightsForReference(link.ref.text, links);

@@ -38,6 +38,23 @@ function assertHighlightsEqual(actualHighlights: readonly lsp.DocumentHighlight[
 }
 
 suite('Document highlights', () => {
+	test('Should highlight a link target instead of its enclosing Setext heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo',
+			'[see](#target)',
+			'===',
+			'',
+			'# Target',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const highlights = await getDocumentHighlights(store, doc, { line: 1, character: 8 }, workspace);
+		assertHighlightsEqual(highlights,
+			{ range: lsp.Range.create(4, 0, 4, 8) },
+			{ range: lsp.Range.create(1, 6, 1, 13) },
+		);
+	}));
+
 	test('Should highlight fragment when on header', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`# A b C`,

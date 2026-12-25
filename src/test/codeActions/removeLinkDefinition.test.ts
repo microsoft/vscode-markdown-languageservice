@@ -89,6 +89,18 @@ suite('Remove link definition code action', () => {
 		));
 	}));
 
+	test('Should remove the entire multiline definition', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[unused]:',
+			'  https://example.com',
+			'  "title"',
+			'following text',
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 3 });
+		assert.strictEqual(actions.length, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), 'following text');
+	}));
+
 	test('Should return when on unused definition with title', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`text`,

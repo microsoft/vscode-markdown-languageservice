@@ -98,6 +98,19 @@ suite('Diagnostic Computer', () => {
 		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
 	}));
 
+	test('Should validate the destination rather than report a missing multiline definition', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[read][ref] and [local]',
+			'',
+			'[ref]:',
+			'https://example.com/page.md',
+			'[local]:',
+			'  <missing file.md>',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), [lsp.Range.create(5, 3, 5, 18)]);
+	}));
+
 	test('Should generate diagnostics for links to header that does not exist in current file', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`[good](#good-header)`,

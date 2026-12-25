@@ -8,7 +8,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../config.js';
 import { MdLinkComputer, MdLinkProvider } from '../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { HrefKind, InternalHref, MdLink } from '../types/documentLink.js';
+import { HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { noopToken } from '../util/cancellation.js';
 import { NoLinkRanges } from '../util/noLinkRanges.js';
@@ -882,6 +882,41 @@ suite('Link computer', () => {
 		assertLinksEqual(links, []);
 	});
 
+	test('Should only exclude complete definitions and their continuation titles', async () => {
+		const links = await getLinksForText(joinLines(
+			'[ref]: local.md <https://example.com>',
+			'',
+			'[valid]: <git+ssh:repo>',
+			'  "see <https://other.example>',
+			'  and <https://another.example>"',
+			'<https://visible.example>',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['git+ssh:repo', 'https://example.com', 'https://visible.example']);
+		assertRangeEqual(links[0].source.range, lsp.Range.create(2, 0, 4, 32));
+		assertRangeEqual(links[0].source.titleRange!, lsp.Range.create(3, 2, 4, 32));
+	});
+
+	test('Should not treat a container definition as a reference to itself or an autolink', async () => {
+		for (const prefix of ['> ', '- ', '1. ']) {
+			const links = await getLinksForText(`${prefix}[ref]: <https://example.com>`);
+			assert.strictEqual(links.length, 1);
+			assert.ok(links[0].kind === MdLinkKind.Definition);
+			assertRangeEqual(links[0].ref.range, lsp.Range.create(0, prefix.length + 1, 0, prefix.length + 4));
+		}
+	});
+
+	test('Should keep the exact definition ranges for non-breaking spaces and empty destinations', async () => {
+		const links = await getLinksForText(joinLines(
+			`[b]:\u00a0docs.md "A \\"quoted\\" title"`,
+			`[a]: <> "Empty"`,
+		));
+		assertLinksEqual(links, [
+			{ range: lsp.Range.create(0, 5, 0, 12), sourceText: 'docs.md' },
+			{ range: lsp.Range.create(1, 6, 1, 6), sourceText: '' },
+		]);
+		assert.ok(links[1].source.isAngleBracketLink);
+	});
+
 	test('Should find multi-line links', async () => {
 		const links = await getLinksForText(joinLines(
 			`[te`,
@@ -977,6 +1012,26 @@ suite('Link provider', () => {
 	test('Should not include reference link shorthand when definition does not exist (#141285)', async () => {
 		const links = await getLinksForFile('[ref]');
 		assertLinksEqual(links, []);
+	});
+
+	test('Should navigate to a definition destination on the next line', async () => {
+		const href = 'https://example.com/page.md';
+		for (const newline of ['\n', '\r\n']) {
+			const links = await getLinksForFile(['[read][ref]', '', '[ref]:', `  ${href}`].join(newline));
+			assertLinksEqual(links, [lsp.Range.create(0, 7, 0, 10), lsp.Range.create(3, 2, 3, 2 + href.length)]);
+			assert.strictEqual(links[0].target, testFile.with({ fragment: 'L4,3' }).toString(true));
+			assert.strictEqual(links[1].target, href);
+		}
+	});
+
+	test('Should return a standalone autolink before a later definition in document order', async () => {
+		const links = await getLinksForFile(joinLines(
+			'[ref]: local.md <https://example.com>',
+			'',
+			'[other]:',
+			'  <git+ssh:repo>',
+		));
+		assertLinksEqual(links, [lsp.Range.create(0, 17, 0, 36), lsp.Range.create(3, 3, 3, 15)]);
 	});
 
 	test('Should find reference links case insensitively', async () => {

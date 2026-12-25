@@ -8,7 +8,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
 import { comparePosition, translatePosition } from '../../types/position.js';
 import { rangeIntersects } from '../../types/range.js';
-import { getDocUri, getLine, ITextDocument } from '../../types/textDocument.js';
+import { getDocUri, ITextDocument } from '../../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
 import { isSameResource } from '../../util/path.js';
 import { MdDocumentLinksInfo, MdLinkProvider } from '../documentLinks.js';
@@ -136,14 +136,13 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 }
 
 export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions: readonly MdLinkDefinition[], newDefs: ReadonlyArray<{ definitionText: string, placeholder: string }>): lsp.TextEdit {
-	const defBlock = getExistingDefinitionBlock(doc, existingDefinitions);
 	const newDefText = newDefs.map(({ definitionText, placeholder }) => `[${placeholder}]: ${definitionText}`).join('\n');
 
-	if (!defBlock) {
+	if (!getExistingDefinitionBlock(doc, existingDefinitions)) {
 		return lsp.TextEdit.insert({ line: doc.lineCount, character: 0 }, '\n\n' + newDefText);
 	} else {
-		const line = getLine(doc, defBlock.endLine);
-		return lsp.TextEdit.insert({ line: defBlock.endLine, character: line.length }, '\n' + newDefText);
+		const lastDefinition = existingDefinitions[existingDefinitions.length - 1];
+		return lsp.TextEdit.insert(lastDefinition.source.range.end, '\n' + newDefText);
 	}
 }
 

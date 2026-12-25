@@ -131,6 +131,26 @@ suite('Extract link definition code action', () => {
 		));
 	}));
 
+	test('Should extract an autolink after an invalid definition and append after a multiline definition', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[ref]: /target <https://example.com>',
+			'',
+			'[other]:',
+			'  <https://other.example>',
+			'  "title <https://example.com>"',
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 20 });
+		assertActiveActionCount(actions, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(
+			'[ref]: /target [def]',
+			'',
+			'[other]:',
+			'  <https://other.example>',
+			'  "title <https://example.com>"',
+			'[def]: https://example.com',
+		));
+	}));
+
 	test('Should use new placeholder if existing is already taken', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`[text](http://example.com?3)`,

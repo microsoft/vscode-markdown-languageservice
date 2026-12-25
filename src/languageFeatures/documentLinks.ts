@@ -11,7 +11,7 @@ import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
-import { translatePosition } from '../types/position.js';
+import { comparePosition, translatePosition } from '../types/position.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
@@ -204,10 +204,19 @@ const referenceLinkPattern = new RegExp(
  */
 const autoLinkPattern = /(?<!\\)\<([a-z][a-z0-9+.-]{1,31}:[^\>\s]+)\>/gi;
 
-/**
- * Matches `[text]: link`
- */
-const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<\s]\S*|<(?:\\[<>]|[^<>])+>)/gm;
+// A destination or title can continue on a non-blank line in the same blockquote.
+const definitionBreak = r`\r?\n\k<quote>(?![\t ]*$)`;
+const definitionPattern = new RegExp(
+	r`^(?<prefix>[\t ]*(?<quote>(?:>[\t ]*)*)(?<list>(?:[-+*]|\d{1,9}[.)])[\t ]+)?` +
+	r`\[(?!\^)(?<label>(?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:[\t \u00a0]*(?:${definitionBreak}[\t \u00a0]*)?)` +
+	r`(?<destination>[^<\s]\S*|<(?:\\[^\r\n]|[^<>\\\r\n])*>)` +
+	// Only a separated title and trailing whitespace may follow the destination.
+	r`(?:(?:[\t ]+|[\t ]*${definitionBreak}[\t ]*)(?<title>` +
+	/**/r`"(?:\\[^\r\n]|[^"\\\r\n]|${definitionBreak})*"|` +
+	/**/r`'(?:\\[^\r\n]|[^'\\\r\n]|${definitionBreak})*'|` +
+	/**/r`\((?:\\[^\r\n]|[^()\\\r\n]|${definitionBreak})*\)` +
+	r`))?[\t ]*$`,
+	'gm');
 
 /**
  * The place a document link links to.
@@ -239,19 +248,15 @@ export class MdLinkComputer {
 			return [];
 		}
 
-		const noLinkRanges = NoLinkRanges.compute(tokens, document);
-
+		const codeRanges = NoLinkRanges.compute(tokens, document);
+		const definitions = Array.from(this.#getLinkDefinitions(document, codeRanges));
+		const noLinkRanges = codeRanges.concatInline(definitions.map(link => link.source.range));
 		const inlineLinks = Array.from(this.#getInlineLinks(document, noLinkRanges));
-		const definitions = Array.from(this.#getLinkDefinitions(document, noLinkRanges));
-		const noAutoLinkRanges = noLinkRanges.concatInline([
-			...inlineLinks.map(link => link.source.targetRange),
-			...definitions.map(link => link.source.range),
-		]);
 		return [
 			...inlineLinks,
 			...this.#getReferenceLinks(document, noLinkRanges.concatInline(inlineLinks.map(x => x.source.range))),
 			...definitions,
-			...this.#getAutoLinks(document, noAutoLinkRanges),
+			...this.#getAutoLinks(document, noLinkRanges.concatInline(inlineLinks.map(link => link.source.targetRange))),
 			...this.#getHtmlLinks(document, noLinkRanges),
 		];
 	}
@@ -420,31 +425,42 @@ export class MdLinkComputer {
 		const text = document.getText();
 		const docUri = getDocUri(document);
 		for (const match of text.matchAll(definitionPattern)) {
-			const offset = (match.index ?? 0);
-			const linkStart = document.positionAt(offset);
+			if (!match.groups) {
+				continue;
+			}
+
+			const { prefix, label, destination, list, title } = match.groups;
+			const linkStart = document.positionAt(match.index);
 			if (noLinkRanges.contains(linkStart)) {
 				continue;
 			}
 
-			const pre = match[1];
-			const reference = match[2];
-			const rawLinkText = match[3].trim();
-			const isAngleBracketLink = angleBracketLinkRe.test(rawLinkText);
-			const linkText = stripAngleBrackets(rawLinkText);
+			const isAngleBracketLink = angleBracketLinkRe.test(destination);
+			// Preserve list-item shorthand such as `- [ref]: description` (vscode#162691).
+			if (list && !isAngleBracketLink && !title) {
+				continue;
+			}
 
+			const linkText = stripAngleBrackets(destination);
 			const target = createHref(docUri, linkText, this.#workspace);
 			if (!target) {
 				continue;
 			}
 
-			const hrefStart = translatePosition(linkStart, { characterDelta: pre.length + (isAngleBracketLink ? 1 : 0) });
-			const hrefEnd = translatePosition(hrefStart, { characterDelta: linkText.length });
+			const hrefOffset = match.index + prefix.length + (isAngleBracketLink ? 1 : 0);
+			const hrefStart = document.positionAt(hrefOffset);
+			const hrefEnd = document.positionAt(hrefOffset + linkText.length);
 			const hrefRange = { start: hrefStart, end: hrefEnd };
 
-			const refStart = translatePosition(linkStart, { characterDelta: 1 });
-			const refRange: lsp.Range = { start: refStart, end: translatePosition(refStart, { characterDelta: reference.length }) };
-			const line = getLine(document, linkStart.line);
-			const linkEnd = translatePosition(linkStart, { characterDelta: line.length });
+			const refOffset = match.index + prefix.indexOf('[') + 1;
+			const refRange = lsp.Range.create(document.positionAt(refOffset), document.positionAt(refOffset + label.length));
+			let titleRange: lsp.Range | undefined;
+			if (title) {
+				const titleOffset = match.index + match[0].lastIndexOf(title);
+				titleRange = lsp.Range.create(document.positionAt(titleOffset), document.positionAt(titleOffset + title.length));
+			}
+
+			const linkEnd = document.positionAt(match.index + match[0].length);
 			yield {
 				kind: MdLinkKind.Definition,
 				source: {
@@ -454,10 +470,10 @@ export class MdLinkComputer {
 					range: { start: linkStart, end: linkEnd },
 					targetRange: hrefRange,
 					hrefRange,
-					...getLinkSourceFragmentInfo(document, rawLinkText, hrefStart, hrefEnd),
-					titleRange: undefined, // TODO: support title
+					...getLinkSourceFragmentInfo(document, linkText, hrefStart, hrefEnd),
+					titleRange,
 				},
-				ref: { text: reference, range: refRange },
+				ref: { text: label, range: refRange },
 				href: target,
 			};
 		}
@@ -589,7 +605,9 @@ export class MdLinkProvider extends Disposable {
 			return [];
 		}
 
-		return coalesce(links.map(data => this.#toValidDocumentLink(data, definitions)));
+		// VS Code merges these with its built-in URL links in document order.
+		return coalesce(links.map(data => this.#toValidDocumentLink(data, definitions)))
+			.sort((a, b) => comparePosition(a.range.start, b.range.start));
 	}
 
 	public async resolveDocumentLink(inLink: lsp.DocumentLink, token: lsp.CancellationToken): Promise<lsp.DocumentLink | undefined> {

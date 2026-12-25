@@ -6,6 +6,7 @@
 - Use the actual quoted HTML attribute for links, renames and file moves, preserving encoded fragments.
 - Show complete reference link definitions on hover, including multiline destinations and titles.
 - Preserve link destinations, titles, and duplicate order when organizing definitions. Match used labels by the same rules as reference navigation.
+- Avoid stack overflows when organizing thousands of scattered link definitions.
 - Preserve surrounding text when removing multiline link definitions.
 - Skip link detection in front matter identified by the Markdown parser.
 - Apply `ignoreLinks` patterns to missing reference labels and treat a leading `!` literally.

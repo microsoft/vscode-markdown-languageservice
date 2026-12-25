@@ -79,6 +79,19 @@ suite('Organize link definitions', () => {
 		assert.strictEqual(doc.previewEdits(edits), joinLines('', 'Keep this paragraph.', '', definition));
 	}));
 
+	test('Should organize thousands of scattered definitions into an existing block without overflowing the stack', withStore(async (store) => {
+		const ids = Array.from({ length: 8000 }, (_, i) => String(i));
+		const definition = (id: string) => `[ref-${id}]: ${id}.md`;
+		const blocks = ids.map(id => `${definition(id)}\nParagraph ${id}\n\n`);
+		const tail = '[first]: first.md';
+		const doc = new InMemoryDocument(workspacePath('large.md'), blocks.join('') + tail);
+
+		const edits = await getOrganizeEdits(store, doc);
+		const paragraphs = ids.map(id => `\nParagraph ${id}\n\n`).join('');
+		const sorted = ids.sort().map(definition).join('\n');
+		assert.strictEqual(doc.previewEdits(edits), paragraphs + tail + '\n' + sorted);
+	}));
+
 	test('Should move definitions out of a list without turning them into code', withStore(async (store) => {
 		const guide = joinLines(
 			'[guide]:',

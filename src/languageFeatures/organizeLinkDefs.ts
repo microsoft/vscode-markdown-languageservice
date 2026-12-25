@@ -5,11 +5,12 @@
 
 import * as lsp from 'vscode-languageserver-protocol';
 import { HrefKind, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
-import { translatePosition } from '../types/position.js';
 import { getLine, ITextDocument } from '../types/textDocument.js';
 import { maxLspUInt } from '../util/number.js';
 import { isEmptyOrWhitespace } from '../util/string.js';
 import { MdLinkProvider } from './documentLinks.js';
+
+const inlineTitlePattern = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))$/;
 
 export class MdOrganizeLinkDefinitionProvider {
 
@@ -48,26 +49,25 @@ export class MdOrganizeLinkDefinitionProvider {
 		const sortedDefs = [...definitions];
 		sortedDefs.sort((a, b) => a.ref.text.localeCompare(b.ref.text));
 
-		const newDefs = sortedDefs
-			.filter(def => {
-				if (!options.removeUnused) {
-					return true;
-				}
-				return links.links.some(link => {
-					return link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference && link.href.ref === def.ref.text;
-				});
-			});
+		const newDefs: string[] = [];
+		for (const def of sortedDefs) {
+			const prefix = `[${def.ref.text}]:`;
+			const target = doc.getText(def.source.range).trimStart().slice(prefix.length).trimStart();
+			const href = def.source.isAngleBracketLink ? `<${def.source.hrefText}>` : def.source.hrefText;
+			const title = target.slice(href.length).trim();
 
-		const defBlock = newDefs
-			.map(def => {
-				const href = def.source.isAngleBracketLink ? `<${def.source.hrefText}>` : def.source.hrefText;
-				const suffixStart = def.source.isAngleBracketLink
-					? translatePosition(def.source.hrefRange.end, { characterDelta: 1 })
-					: def.source.hrefRange.end;
-				const suffix = doc.getText({ start: suffixStart, end: def.source.range.end });
-				return `[${def.ref.text}]: ${href}${suffix}`;
-			})
-			.join('\n');
+			// The source range only covers one line. Don't move or delete part of a definition.
+			if (!target || !target.startsWith(href) || (title && !inlineTitlePattern.test(title))) {
+				return [];
+			}
+
+			if (!options.removeUnused || links.links.some(link => {
+				return link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference && link.href.ref === def.ref.text;
+			})) {
+				newDefs.push(`${prefix} ${target}`);
+			}
+		}
+		const defBlock = newDefs.join('\n');
 
 		if (existingDefBlockRange) {
 			// We still may need to insert a newline
@@ -75,7 +75,7 @@ export class MdOrganizeLinkDefinitionProvider {
 				|| isEmptyOrWhitespace(getLine(doc, existingDefBlockRange.startLine - 1));
 
 			// See if we already have the expected definitions in order
-			if (!edits.length && newDefs.length === definitions.length && definitions.every((def, i) => def.ref === newDefs[i].ref)) {
+			if (!edits.length && newDefs.length === definitions.length && definitions.every((def, i) => def === sortedDefs[i])) {
 				return [];
 			}
 

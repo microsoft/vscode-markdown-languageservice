@@ -87,6 +87,31 @@ suite('Organize link definitions', () => {
 		assert.strictEqual(doc.previewEdits(edits), joinLines(first, second));
 	}));
 
+	test('Should not duplicate destination characters when normalizing separator whitespace', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			`[b]:\u00a0docs.md "A \\"quoted\\" title"`,
+			`[a]: <> "Empty"`,
+		));
+
+		const edits = await getOrganizeEdits(store, doc);
+		assert.strictEqual(doc.previewEdits(edits), joinLines(
+			`[a]: <> "Empty"`,
+			`[b]: docs.md "A \\"quoted\\" title"`,
+		));
+	}));
+
+	test('Should not split a multiline title from its definition', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			`See [guide] and [api].`,
+			``,
+			`[guide]: guide.md`,
+			`[api]: api.md "The API`,
+			`continued"`,
+		));
+
+		assert.deepStrictEqual(await getOrganizeEdits(store, doc, /* removeUnused */ true), []);
+	}));
+
 	test('Should preserve definition syntax when moving to the end', withStore(async (store) => {
 		const definition = `[ref]: <file name.md> "Link title"`;
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`before`, definition, `after`));

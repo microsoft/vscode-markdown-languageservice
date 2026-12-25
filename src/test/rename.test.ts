@@ -950,6 +950,26 @@ suite('Rename', () => {
 			}
 		}
 
+		for (const id of ['outer', 'inner']) {
+			test(`Rename on ${id} html id should not affect the other element`, withStore(async (store) => {
+				const text = joinLines(
+					`<div data-id="preview" id=outer><span id="inner"></span></div>`,
+					``,
+					`[a](#outer) [b](#inner)`,
+				);
+				const doc = new InMemoryDocument(workspacePath('doc.md'), text);
+				const workspace = store.add(new InMemoryWorkspace([doc]));
+				const position = doc.positionAt(text.indexOf(id) + 1);
+				const info = await prepareRename(store, doc, position, workspace);
+				assert.strictEqual(info?.placeholder, id);
+
+				const edit = await getRenameEdits(store, doc, position, 'renamed', workspace);
+				const textEdit = edit?.documentChanges?.find(lsp.TextDocumentEdit.is);
+				assert.ok(textEdit);
+				assert.strictEqual(doc.previewEdits(textEdit.edits), text.replaceAll(id, 'renamed'));
+			}));
+		}
+
 		test('Rename on html id should update id and all links to it', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(

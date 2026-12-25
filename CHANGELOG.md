@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Fix Markdown references and rename targeting the wrong HTML attribute, and recognize unquoted HTML ids.
+
 ## 0.5.0 — June 9, 2026
 - Highlights from previous releases:
 	- HTML id support.

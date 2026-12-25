@@ -512,6 +512,19 @@ suite('Diagnostic Computer', () => {
 		}));
 	}
 
+	test('Should match references and definitions with non-breaking spaces at the edges', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`[link][\u00a0foo] [bar\u00a0] [baz\u00a0][]`,
+			``,
+			`[\u00a0foo]: https://example.com/1`,
+			`[bar\u00a0]: https://example.com/2`,
+			`[baz\u00a0]: https://example.com/3`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
+	}));
+
 	test('Should not mark image reference as unused (#131)', withStore(async (store) => {
 		const docUri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(docUri, joinLines(

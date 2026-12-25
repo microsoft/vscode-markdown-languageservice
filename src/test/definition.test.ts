@@ -89,6 +89,27 @@ suite('Definitions', () => {
 		assertDefinitionsEqual(defs!, { uri: docUri, line: 3 });
 	}));
 
+	test('Should preserve leading and trailing non-breaking spaces in reference labels', withStore(async (store) => {
+		const docUri = workspacePath('doc.md');
+		const references = [
+			`[link][\u00a0foo]`, `[\u00a0foo]`, `[\u00a0foo][]`,
+			`[link][foo\u00a0]`, `[foo\u00a0]`, `[foo\u00a0][]`,
+		];
+		const doc = new InMemoryDocument(docUri, joinLines(
+			...references,
+			``,
+			`[foo]: https://example.com/plain`,
+			`[\u00a0foo]: https://example.com/leading`,
+			`[foo\u00a0]: https://example.com/trailing`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		for (const [line, reference] of references.entries()) {
+			const defs = await getDefinition(store, doc, { line, character: reference.indexOf('foo') }, workspace);
+			assertDefinitionsEqual(defs!, { uri: docUri, line: line < 3 ? 8 : 9 });
+		}
+	}));
+
 	test('Should find definition links using shorthand', withStore(async (store) => {
 		const docUri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(docUri, joinLines(

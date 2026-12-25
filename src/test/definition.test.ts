@@ -48,6 +48,29 @@ function assertDefinitionsEqual(actualDef: lsp.Definition, ...expectedDefs: { ur
 }
 
 suite('Definitions', () => {
+	test('Should fall back to the heading when a reference has no definition', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# API [v2]', '', '[v2]'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const defs = await getDefinition(store, doc, { line: 0, character: 8 }, workspace);
+		assertDefinitionsEqual(defs!, { uri: doc.$uri, line: 0, startCharacter: 0, endCharacter: 10 });
+		assert.strictEqual(await getDefinition(store, doc, { line: 2, character: 2 }, workspace), undefined);
+	}));
+
+	test('Should follow a link destination inside a Setext heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo',
+			'[see](#target)',
+			'===',
+			'',
+			'# Target',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const defs = await getDefinition(store, doc, { line: 1, character: 8 }, workspace);
+		assertDefinitionsEqual(defs!, { uri: doc.$uri, line: 4 });
+	}));
+
 	test('Should not return definition when on link text', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`[ref](#abc)`,

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- Preserve Markdown heading syntax and update links to duplicate headings when renaming in lists, block quotes, and multiline Setext headings.
+- Preserve heading text when renaming reference links. Treat undefined references in headings as title text for navigation and rename.
+- Keep link navigation and rename working inside headings. Cancel a rename if it would remove a heading.
+
 ## 0.5.0 — June 9, 2026
 - Highlights from previous releases:
 	- HTML id support.

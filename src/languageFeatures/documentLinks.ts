@@ -9,7 +9,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
-import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { MdTableOfContentsProvider, TableOfContents } from '../tableOfContents.js';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
@@ -384,7 +384,7 @@ export class MdLinkComputer {
 				continue;
 			}
 
-			const linkEnd = translatePosition(linkStart, { characterDelta: match[0].length });
+			const linkEnd = document.positionAt(linkStartOffset + match[0].length);
 			yield {
 				kind: MdLinkKind.Link,
 				source: {
@@ -404,6 +404,7 @@ export class MdLinkComputer {
 				href: {
 					kind: HrefKind.Reference,
 					ref: reference,
+					form: match.groups['shorthand'] ? 'shortcut' : match.groups['ref'] === '' ? 'collapsed' : 'full',
 				}
 			};
 		}
@@ -529,6 +530,23 @@ export class MdLinkComputer {
 export interface MdDocumentLinksInfo {
 	readonly links: readonly MdLink[];
 	readonly definitions: LinkDefinitionSet;
+}
+
+export function getMatchingReferenceLinks(links: readonly MdLink[], trigger: MdLink, toc: TableOfContents, definitions = new LinkDefinitionSet(links)): MdLink[] {
+	const ref = trigger.kind === MdLinkKind.Definition ? trigger.ref.text : trigger.source.hrefText;
+	const definition = definitions.lookup(ref);
+	if (!definition) {
+		// Without a definition, bracketed text in a heading belongs to the title.
+		const inHeading = (link: MdLink) => toc.lookupByPosition(link.source.hrefRange.start)?.kind === 'header';
+		return inHeading(trigger) ? [] : links.filter(link => link.href.kind === HrefKind.Reference && link.href.ref === ref && !inHeading(link));
+	}
+
+	return links.filter(link => {
+		if (link.kind === MdLinkKind.Definition) {
+			return definitions.lookup(link.ref.text) === definition;
+		}
+		return link.href.kind === HrefKind.Reference && definitions.lookup(link.href.ref) === definition;
+	});
 }
 
 /**

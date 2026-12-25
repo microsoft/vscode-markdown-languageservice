@@ -11,6 +11,7 @@ import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { HrefKind, InternalHref, MdLink } from '../types/documentLink.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { noopToken } from '../util/cancellation.js';
+import { NoLinkRanges } from '../util/noLinkRanges.js';
 import { URI } from '../util/vscodeUri.js';
 import { ContainingDocumentContext, IWorkspace } from '../workspace.js';
 import { createNewMarkdownEngine } from './engine.js';
@@ -101,6 +102,14 @@ suite('Link computer', () => {
 			'`code` [<web-demo:label>](local.md)',
 		));
 		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['web-demo:one', 'local.md', 'web-demo:three', 'web-demo:two', 'web-demo:label']);
+	});
+
+	test('Should exclude nested image destinations and the entire multiline link title', async () => {
+		const links = await getLinksForText(joinLines(
+			'[![pic](<web-demo:image>)](<web-demo:link> "see `code`',
+			'<web-demo:hidden>")<web-demo:visible>',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['web-demo:link', 'web-demo:image', 'web-demo:visible']);
 	});
 
 	test('Should detect basic workspace links', async () => {
@@ -909,6 +918,21 @@ suite('Link computer', () => {
 	});
 });
 
+
+suite('NoLinkRanges', () => {
+	test('Should merge overlapping exclusions without extending the original code span', () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), 'aa `bb` cc dd');
+		const code = NoLinkRanges.compute([], doc);
+		const extended = code.concatInline([lsp.Range.create(0, 11, 0, 13), lsp.Range.create(0, 5, 0, 9)]);
+
+		assert.ok(extended.contains(lsp.Position.create(0, 3)));
+		assert.ok(extended.contains(lsp.Position.create(0, 9)));
+		assert.ok(!extended.contains(lsp.Position.create(0, 10)));
+		assert.ok(extended.contains(lsp.Position.create(0, 11)));
+		assert.ok(code.contains(lsp.Position.create(0, 7)));
+		assert.ok(!code.contains(lsp.Position.create(0, 8)));
+	});
+});
 
 suite('Link provider', () => {
 

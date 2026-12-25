@@ -5,48 +5,10 @@
 
 import * as lsp from 'vscode-languageserver-protocol';
 import { Token } from '../parser.js';
-import { rangeContains } from '../types/range.js';
+import { comparePosition, isBefore } from '../types/position.js';
 import { ITextDocument } from '../types/textDocument.js';
 
 const inlineCodePattern = /(?<!`)(`+)((?:.+?|.*?(?:(?:\r?\n).+?)*?)(?:\r?\n)?\1)(?!`)/gm;
-
-class InlineRanges {
-
-	public static create() {
-		return new InlineRanges();
-	}
-
-	readonly #map: Map</* line number */ number, lsp.Range[]>;
-
-	private constructor(data?: ReadonlyMap<number, lsp.Range[]>) {
-		// Independent exclusions for references and autolinks must not share mutable line arrays.
-		this.#map = new Map(data && Array.from(data, ([line, ranges]) => [line, ranges.slice()]));
-	}
-
-	public get(line: number): lsp.Range[] {
-		return this.#map.get(line) || [];
-	}
-
-	public add(range: lsp.Range): void {
-		// Register the range for all lines that it covers
-		for (let line = range.start.line; line <= range.end.line; line++) {
-			let ranges = this.#map.get(line);
-			if (!ranges) {
-				ranges = [];
-				this.#map.set(line, ranges);
-			}
-			ranges.push(range);
-		}
-	}
-
-	public concat(newRanges: Iterable<lsp.Range>): InlineRanges {
-		const result = new InlineRanges(this.#map);
-		for (const range of newRanges) {
-			result.add(range);
-		}
-		return result;
-	}
-}
 
 export class NoLinkRanges {
 	public static compute(tokens: readonly Token[], document: ITextDocument): NoLinkRanges {
@@ -54,35 +16,71 @@ export class NoLinkRanges {
 			.filter(t => (t.type === 'code_block' || t.type === 'fence' || t.type === 'html_block') && !!t.map)
 			.map(t => ({ type: t.type, range: t.map as [number, number] }));
 
-		const inlineRanges = InlineRanges.create();
+		const inlineRanges: lsp.Range[] = [];
 		const text = document.getText();
 		for (const match of text.matchAll(inlineCodePattern)) {
 			const startOffset = match.index ?? 0;
 			const startPosition = document.positionAt(startOffset);
-			inlineRanges.add(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
+			inlineRanges.push(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
 		}
 
 		return new NoLinkRanges(multiline, inlineRanges);
 	}
+
+	/**
+	 * Sorted, non-overlapping ranges with inclusive ends.
+	 */
+	readonly #inline: readonly lsp.Range[];
 
 	private constructor(
 		/**
 		 * Block element ranges, such as code blocks. Represented by [line_start, line_end).
 		 */
 		public readonly multiline: ReadonlyArray<{ type: string, range: [number, number] }>,
-
-		/**
-		 * Inline code spans where links should not be detected
-		 */
-		public readonly inline: InlineRanges,
-	) { }
-
-	contains(position: lsp.Position, excludeType = ''): boolean {
-		return this.multiline.some(({ type, range }) => type !== excludeType && position.line >= range[0] && position.line < range[1]) ||
-			!!this.inline.get(position.line)?.some(inlineRange => rangeContains(inlineRange, position));
+		inline: readonly lsp.Range[],
+	) {
+		this.#inline = inline;
 	}
 
-	concatInline(inlineRanges: Iterable<lsp.Range>): NoLinkRanges {
-		return new NoLinkRanges(this.multiline, this.inline.concat(inlineRanges));
+	contains(position: lsp.Position, excludeType = ''): boolean {
+		if (this.multiline.some(({ type, range }) => type !== excludeType && position.line >= range[0] && position.line < range[1])) {
+			return true;
+		}
+
+		let low = 0;
+		let high = this.#inline.length;
+		while (low < high) {
+			const mid = (low + high) >>> 1;
+			const range = this.#inline[mid];
+			if (isBefore(position, range.start)) {
+				high = mid;
+			} else if (isBefore(range.end, position)) {
+				low = mid + 1;
+			} else {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	concatInline(inlineRanges: readonly lsp.Range[]): NoLinkRanges {
+		if (!inlineRanges.length) {
+			return this;
+		}
+
+		// Nested images and code spans can overlap their containing links. Merge
+		// into the new array without modifying ranges shared with other passes.
+		const ranges = this.#inline.concat(inlineRanges).sort((a, b) => comparePosition(a.start, b.start));
+		let count = 0;
+		for (const range of ranges) {
+			const previous = ranges[count - 1];
+			if (!previous || isBefore(previous.end, range.start)) {
+				ranges[count++] = range;
+			} else if (isBefore(previous.end, range.end)) {
+				ranges[count - 1] = { start: previous.start, end: range.end };
+			}
+		}
+		ranges.length = count;
+		return new NoLinkRanges(this.multiline, ranges);
 	}
 }

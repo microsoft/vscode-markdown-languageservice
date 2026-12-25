@@ -38,8 +38,13 @@ export function video(uri: URI, width?: number): string {
 	return `<video width="${width ?? ''}" src="${escapeHtmlAttribute(path)}" autoplay loop controls muted></video>`;
 }
 
-function escapeHtmlAttribute(value: string): string {
-	return value.replace(/"/g, '&quot;');
+export function escapeHtmlAttribute(value: string): string {
+	return value
+		.replaceAll('&', '&amp;')
+		.replaceAll('"', '&quot;')
+		.replaceAll(`'`, '&apos;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;');
 }
 
 function bracketPathIfNeeded(path: string) {

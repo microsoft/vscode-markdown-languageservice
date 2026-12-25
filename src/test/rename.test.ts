@@ -308,6 +308,29 @@ suite('Rename', () => {
 			});
 		}));
 
+		test('Header rename should only replace the fragment after html entities', withStore(async (store) => {
+			const target = new InMemoryDocument(workspacePath('R&D.md'), '# Intro');
+			const doc = new InMemoryDocument(workspacePath('index.md'), joinLines(
+				`<a href = "R&amp;D.md#intro">Intro</a>`,
+				`<a href='R&#38;D.md&#35;intro'>Intro</a>`,
+				`<a href="R&#x26;D.md&#x23;intro">Intro</a>`,
+				`<a href='R&amp;D.md&num;intro'>Intro</a>`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([target, doc]));
+
+			const edit = await getRenameEdits(store, target, { line: 0, character: 3 }, 'New Header', workspace);
+			assertEditsEqual(edit!, {
+				uri: target.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(0, 2, 0, 7), 'New Header')]
+			}, {
+				uri: doc.$uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(0, 22, 0, 27), 'new-header'),
+					lsp.TextEdit.replace(lsp.Range.create(1, 24, 1, 29), 'new-header'),
+					lsp.TextEdit.replace(lsp.Range.create(2, 26, 2, 31), 'new-header'),
+					lsp.TextEdit.replace(lsp.Range.create(3, 24, 3, 29), 'new-header'),
+				]
+			});
+		}));
+
 		test('Rename should add unique id when new name duplicates existing header', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(
@@ -716,6 +739,26 @@ suite('Rename', () => {
 			});
 		}));
 
+		test('Rename on an external html link should escape only the attribute', withStore(async (store) => {
+			const uri = workspacePath('doc.md');
+			const doc = new InMemoryDocument(uri, joinLines(
+				`[link](https://example.com/a&b)`,
+				`<a href="https://example.com/a&amp;b">link</a>`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = { line: 1, character: 15 };
+			const info = await prepareRename(store, doc, position, workspace);
+			assert.strictEqual(info!.placeholder, 'https://example.com/a&b');
+
+			const edit = await getRenameEdits(store, doc, position, 'https://example.com/c&d', workspace);
+			assertEditsEqual(edit!, {
+				uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(0, 7, 0, 30), 'https://example.com/c&d'),
+					lsp.TextEdit.replace(lsp.Range.create(1, 9, 1, 36), 'https://example.com/c&amp;d'),
+				]
+			});
+		}));
+
 		test('Rename on definition path should update all references to path', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(
@@ -834,6 +877,27 @@ suite('Rename', () => {
 				const edit = await getRenameEdits(store, doc1, { line: 2, character: 12 }, '/img/test/new.png', workspace);
 				assertEditsEqual(edit!, ...expectedEdits);
 			}
+		}));
+
+		test('Path rename should escape html attributes and preserve encoded fragments', withStore(async (store) => {
+			const uri = workspacePath('index.md');
+			const doc = new InMemoryDocument(uri, joinLines(
+				`[doc](R&D.md)`,
+				`<a href='R&amp;D.md&#35;intro'>Intro</a>`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = { line: 1, character: 16 };
+			const info = await prepareRename(store, doc, position, workspace);
+			assertRangeEqual(info!.range, lsp.Range.create(1, 9, 1, 19));
+			assert.strictEqual(info!.placeholder, 'R&D.md');
+
+			const edit = await getRenameEdits(store, doc, position, `Sam's "R&D" guide.md`, workspace);
+			assertEditsEqual(edit!, {
+				uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(0, 6, 0, 12), `<Sam's "R&D" guide.md>`),
+					lsp.TextEdit.replace(lsp.Range.create(1, 9, 1, 19), 'Sam&apos;s &quot;R&amp;D&quot; guide.md'),
+				]
+			});
 		}));
 
 		test('Rename on angle bracket link should not add extra escapes', withStore(async (store) => {

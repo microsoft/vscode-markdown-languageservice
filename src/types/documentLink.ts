@@ -50,7 +50,7 @@ export interface MdLinkSource {
 	readonly targetRange: lsp.Range;
 
 	/**
-	 * The original text of the link destination in code.
+	 * The link destination, with HTML character references decoded for attributes.
 	 *
 	 * For `[boris](/cat.md#siberian "title")` this would be `/cat.md#siberian`
 	 *
@@ -64,6 +64,9 @@ export interface MdLinkSource {
 	 */
 	readonly hrefPathText: string;
 
+	/** The source range of the path, excluding the fragment separator and fragment. */
+	readonly hrefPathRange: lsp.Range;
+
 	/**
 	 * The range of the path in this link.
 	 *
@@ -74,13 +77,14 @@ export interface MdLinkSource {
 	readonly hrefRange: lsp.Range;
 
 	/**
-	 * The range of the fragment within the path.
+	 * The range of the fragment, excluding the separator.
 	 *
-	 * For `[boris](/cat.md#siberian "title")` this would be the range of `#siberian`
+	 * For `[boris](/cat.md#siberian "title")` this would be the range of `siberian`
 	 */
 	readonly hrefFragmentRange: lsp.Range | undefined;
 
 	readonly isAngleBracketLink: boolean;
+	readonly isHtmlAttribute?: boolean;
 
 	/**
 	 * The range of the link title if there is one

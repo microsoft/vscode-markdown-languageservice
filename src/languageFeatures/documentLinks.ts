@@ -111,25 +111,41 @@ function createMdLink(
 			targetRange,
 			hrefRange,
 			isAngleBracketLink,
-			...getLinkSourceFragmentInfo(document, link, hrefStart, hrefEnd),
+			...getLinkSourceFragmentInfo(document, link, hrefRange),
 			titleRange,
 		}
 	};
 }
 
-function getFragmentRange(text: string, start: lsp.Position, end: lsp.Position): lsp.Range | undefined {
-	const index = text.indexOf('#');
+function getFragmentSeparator(link: string, rawLink: string): { index: number; length: number } | undefined {
+	const index = link.indexOf('#');
 	if (index < 0) {
 		return undefined;
 	}
-	return { start: translatePosition(start, { characterDelta: index + 1 }), end };
+	if (rawLink === link) {
+		return { index, length: 1 };
+	}
+
+	// Consume numeric character references as a whole: their literal '#' is not a separator.
+	for (const match of rawLink.matchAll(/&#(?:[xX][\da-fA-F]+|\d+);?|&num;|#/g)) {
+		if (!match[0].startsWith('&#') || /^&#(?:0*35|[xX]0*23);?$/.test(match[0])) {
+			return { index: match.index, length: match[0].length };
+		}
+	}
+	return undefined;
 }
 
-function getLinkSourceFragmentInfo(document: ITextDocument, link: string, linkStart: lsp.Position, linkEnd: lsp.Position): { hrefFragmentRange: lsp.Range | undefined; hrefPathText: string } {
-	const fragmentRange = getFragmentRange(link, linkStart, linkEnd);
+function getLinkSourceFragmentInfo(document: ITextDocument, link: string, hrefRange: lsp.Range, rawLink = link) {
+	const separator = getFragmentSeparator(link, rawLink);
+	if (!separator) {
+		return { hrefPathText: rawLink, hrefPathRange: hrefRange, hrefFragmentRange: undefined };
+	}
+
+	const offset = document.offsetAt(hrefRange.start) + separator.index;
 	return {
-		hrefPathText: document.getText({ start: linkStart, end: fragmentRange ? translatePosition(fragmentRange.start, { characterDelta: -1 }) : linkEnd }),
-		hrefFragmentRange: fragmentRange,
+		hrefPathText: rawLink.slice(0, separator.index),
+		hrefPathRange: { start: hrefRange.start, end: document.positionAt(offset) },
+		hrefFragmentRange: { start: document.positionAt(offset + separator.length), end: hrefRange.end },
 	};
 }
 
@@ -331,7 +347,7 @@ export class MdLinkComputer {
 					targetRange: hrefRange,
 					hrefRange: hrefRange,
 					range: { start: linkStart, end: linkEnd },
-					...getLinkSourceFragmentInfo(document, link, hrefStart, hrefEnd),
+					...getLinkSourceFragmentInfo(document, link, hrefRange),
 					titleRange: undefined,
 				}
 			};
@@ -411,19 +427,21 @@ export class MdLinkComputer {
 			}
 
 			const linkEnd = translatePosition(linkStart, { characterDelta: match[0].length });
+			const hrefRange = lsp.Range.create(hrefStart, hrefEnd);
 			yield {
 				kind: MdLinkKind.Link,
 				source: {
 					isAngleBracketLink: false,
 					hrefText: reference,
 					hrefPathText: reference,
+					hrefPathRange: hrefRange,
 					resource: getDocUri(document),
 					range: { start: linkStart, end: linkEnd },
 					targetRange: lsp.Range.create(
 						translatePosition(hrefStart, { characterDelta: -1 }),
 						translatePosition(hrefEnd, { characterDelta: 1 })
 					),
-					hrefRange: lsp.Range.create(hrefStart, hrefEnd),
+					hrefRange,
 					hrefFragmentRange: undefined,
 					titleRange: undefined, // TODO: support title
 				},
@@ -473,7 +491,7 @@ export class MdLinkComputer {
 					range: { start: linkStart, end: linkEnd },
 					targetRange: hrefRange,
 					hrefRange,
-					...getLinkSourceFragmentInfo(document, rawLinkText, hrefStart, hrefEnd),
+					...getLinkSourceFragmentInfo(document, linkText, hrefRange),
 					titleRange: undefined, // TODO: support title
 				},
 				ref: { text: reference, range: refRange },
@@ -523,12 +541,13 @@ export class MdLinkComputer {
 					href: linkTarget,
 					source: {
 						isAngleBracketLink: false,
+						isHtmlAttribute: true,
 						hrefText: link,
 						resource: docUri,
 						targetRange: hrefRange,
 						hrefRange,
 						range: hrefRange,
-						...getLinkSourceFragmentInfo(document, link, hrefRange.start, hrefRange.end),
+						...getLinkSourceFragmentInfo(document, link, hrefRange, node.rawAttributes[attr]),
 						titleRange: undefined,
 					}
 				};

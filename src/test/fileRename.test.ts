@@ -98,13 +98,13 @@ suite('File Rename', () => {
 		const workspace = store.add(new InMemoryWorkspace([doc]));
 
 		const response = await getFileRenameEdits(store, [
-			{ oldUri: workspacePath('cat.png'), newUri: workspacePath('kitten.png') },
-			{ oldUri: workspacePath('doc.md'), newUri: workspacePath('guide.md') },
+			{ oldUri: workspacePath('cat.png'), newUri: workspacePath('cat & kitten.png') },
+			{ oldUri: workspacePath('doc.md'), newUri: workspacePath('new guide.md') },
 		], workspace);
 		assertEditsEqual(response!.edit, {
 			uri, edits: [
-				lsp.TextEdit.replace(lsp.Range.create(0, 19, 0, 26), 'kitten.png'),
-				lsp.TextEdit.replace(lsp.Range.create(2, 32, 2, 38), 'guide.md'),
+				lsp.TextEdit.replace(lsp.Range.create(0, 19, 0, 26), 'cat &amp; kitten.png'),
+				lsp.TextEdit.replace(lsp.Range.create(2, 32, 2, 38), 'new guide.md'),
 			]
 		});
 	}));

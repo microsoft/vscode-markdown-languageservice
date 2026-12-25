@@ -20,7 +20,6 @@ import { resolveInternalDocumentLink } from '../util/mdLinks.js';
 import { NoLinkRanges } from '../util/noLinkRanges.js';
 import { parseLocationInfoFromFragment } from '../util/path.js';
 import { r } from '../util/string.js';
-import { tryDecodeUri } from '../util/uri.js';
 import { URI } from '../util/vscodeUri.js';
 import { IWorkspace, tryAppendMarkdownFileExtension } from '../workspace.js';
 import { MdDocumentInfoCache, MdWorkspaceInfoCache } from '../workspaceCache.js';
@@ -40,7 +39,7 @@ function createHref(
 	if (/^[a-z\-][a-z\-]+:/i.test(link)) {
 		// Looks like a uri
 		try {
-			return { kind: HrefKind.External, uri: URI.parse(tryDecodeUri(link)) };
+			return { kind: HrefKind.External, uri: URI.parse(link), rawTarget: link };
 		} catch (e) {
 			console.warn(r`Failed to parse link ${link} in ${sourceDocUri.toString(true)}`);
 			return undefined;
@@ -97,7 +96,7 @@ function createMdLink(
 
 	let titleRange: lsp.Range | undefined;
 	if (titleMatch) {
-		const indexOfTitleInLink = fullMatch.indexOf(titleMatch);
+		const indexOfTitleInLink = fullMatch.indexOf(titleMatch, pre.length + rawLink.length);
 		if (indexOfTitleInLink >= 0) {
 			const titleStartOffset = linkStartOffset + indexOfTitleInLink;
 			titleRange = lsp.Range.create(
@@ -191,14 +190,14 @@ const referenceLinkPattern = new RegExp(
 	/******/r`[^\[\]\\]|` + // non bracket char, or...
 	/******/r`\[[^\[\]]*\]` + // matched bracket pair
 	/****/`)*)\]` + // end link  text
-	/****/r`\[\s*` + // Start of link def
+	/****/r`\[[ \t\r\n]*` + // Start of link def
 	/**/r`)` + // end link prefix
 	/**/r`(?<ref>(?:[^\\\]]|\\.)*?)\]` + // link def
 
 	/**/r`|` +
 
 	// [shorthand] but not [!shorthand]
-	/****/r`\[(?!\!)\s*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)\s*\]` +
+	/****/r`\[(?!\!)[ \t\r\n]*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)[ \t\r\n]*\]` +
 	r`)` +
 	r`(?![\(])`,  // Must not be followed by a paren to avoid matching normal links
 	'gm');
@@ -338,11 +337,13 @@ export class MdLinkComputer {
 			let hrefEnd: lsp.Position;
 			let reference = match.groups['ref'];
 			if (reference === '') { // [ref][],
-				reference = match.groups['text'].trim();
-				if (!reference) {
+				// Only spaces, tabs and line endings are padding in a reference label.
+				const label = /[^ \t\r\n](?:.*[^ \t\r\n])?/s.exec(match.groups['text']);
+				if (!label) {
 					continue;
 				}
-				const offset = linkStartOffset + 1;
+				reference = label[0];
+				const offset = linkStartOffset + (match[0].startsWith('!') ? 2 : 1) + label.index;
 				hrefStart = document.positionAt(offset);
 				hrefEnd = document.positionAt(offset + reference.length);
 			} else if (reference) { // [text][ref]
@@ -364,12 +365,12 @@ export class MdLinkComputer {
 				hrefStart = document.positionAt(offset);
 				hrefEnd = document.positionAt(offset + reference.length);
 			} else if (match.groups['shorthand']) { // [ref]
-				reference = match.groups['shorthand'].trim();
-				if (!reference) {
+				reference = match.groups['shorthand'];
+				if (!/[^ \t\r\n]/.test(reference)) {
 					continue;
 				}
 
-				const offset = linkStartOffset + 1;
+				const offset = linkStartOffset + match[0].indexOf(reference, 1);
 				hrefStart = document.positionAt(offset);
 				const line = getLine(document, hrefStart.line);
 
@@ -452,7 +453,7 @@ export class MdLinkComputer {
 					range: { start: linkStart, end: linkEnd },
 					targetRange: hrefRange,
 					hrefRange,
-					...getLinkSourceFragmentInfo(document, rawLinkText, hrefStart, hrefEnd),
+					...getLinkSourceFragmentInfo(document, linkText, hrefStart, hrefEnd),
 					titleRange: undefined, // TODO: support title
 				},
 				ref: { text: reference, range: refRange },
@@ -710,7 +711,7 @@ export class MdLinkProvider extends Disposable {
 			case HrefKind.External: {
 				return {
 					range: link.source.hrefRange,
-					target: link.href.uri.toString(true),
+					target: link.href.rawTarget,
 				};
 			}
 			case HrefKind.Internal: {

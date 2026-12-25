@@ -14,6 +14,7 @@ export enum HrefKind {
 export interface ExternalHref {
 	readonly kind: HrefKind.External;
 	readonly uri: URI;
+	readonly rawTarget: string;
 }
 
 export interface InternalHref {
@@ -175,11 +176,14 @@ export class ReferenceLinkMap<T> {
 		return this.#map.values();
 	}
 
-	/**
-	 * Normalizes a link reference. Link references are case-insensitive, so this lowercases the reference so you can
-	 * correctly compare two normalized references.
-	 */
 	#normalizeRefName(ref: string): string {
-		return ref.normalize().trim().toLowerCase();
+		// CommonMark folds case and collapses spaces, tabs and line endings, but does not compose Unicode accents.
+		const label = ref.replace(/[ \t\r\n]+/g, ' ').replace(/^ | $/g, '');
+
+		// Lower then upper handles expansions such as sharp S to SS. Dotless i must stay distinct from I.
+		const lower = label.toLowerCase();
+		return lower.includes('\u0131')
+			? lower.replace(/[^\u0131]+/gu, part => part.toUpperCase())
+			: lower.toUpperCase();
 	}
 }

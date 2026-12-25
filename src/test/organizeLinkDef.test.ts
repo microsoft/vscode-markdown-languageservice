@@ -95,12 +95,26 @@ suite('Organize link definitions', () => {
 		}));
 	}
 
-	test('Should still move a definition followed by quoted prose', withStore(async (store) => {
-		const prose = `"Quoted text" followed by more words.`;
-		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`[b]: b.md`, prose));
+	for (const prose of [
+		`"Quoted text" followed by more words.`,
+		`'Twas late.`,
+		`"A quote\nends here," she said.`,
+		`(Read the next line\nfor details) before continuing.`,
+		`"Not a title.\n\nA separate paragraph."`,
+	]) {
+		test(`Should still move a definition followed by prose: ${prose.split('\n')[0]}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`[b]: b.md`, prose));
 
-		const edits = await getOrganizeEdits(store, doc);
-		assert.strictEqual(doc.previewEdits(edits), joinLines(``, prose, ``, `[b]: b.md`));
+			const edits = await getOrganizeEdits(store, doc);
+			assert.strictEqual(doc.previewEdits(edits), joinLines(``, prose, ``, `[b]: b.md`));
+		}));
+	}
+
+	test('Should remove an unused definition followed by an apostrophe', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`[unused]: other.md`, `'90s music is back.`, ``, `[a]`, ``, `[a]: a.md`));
+
+		const edits = await getOrganizeEdits(store, doc, /* removeUnused */ true);
+		assert.strictEqual(doc.previewEdits(edits), joinLines(``, `'90s music is back.`, ``, `[a]`, ``, `[a]: a.md`));
 	}));
 
 	test('Should preserve angle brackets without a title', withStore(async (store) => {

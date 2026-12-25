@@ -135,32 +135,45 @@ function getDefinitionText(doc: ITextDocument, def: MdLinkDefinition): string | 
 	const title = target.slice(href.length).trim();
 
 	// Don't move or delete a definition if its title can continue outside the reported range.
-	if (!target || !target.startsWith(href) || (title && !isTitleLine(title, /* allowContinuation */ false))) {
+	if (!target || !target.startsWith(href) || (title && !isCompleteTitle(doc, range.end.line, title))) {
 		return undefined;
 	}
 	const nextLine = range.end.line + 1;
-	if (!title && nextLine < doc.lineCount && isTitleLine(getLine(doc, nextLine).trim(), /* allowContinuation */ true)) {
+	if (!title && nextLine < doc.lineCount && isCompleteTitle(doc, nextLine)) {
 		return undefined;
 	}
 	return `${prefix} ${target}`;
 }
 
-function isTitleLine(text: string, allowContinuation: boolean): boolean {
+function isCompleteTitle(doc: ITextDocument, line: number, inlineTitle?: string): boolean {
+	let text = inlineTitle ?? getLine(doc, line).trimStart();
 	const open = text[0];
 	if (open !== '"' && open !== '\'' && open !== '(') {
 		return false;
 	}
 	const close = open === '(' ? ')' : open;
-	for (let i = 1; i < text.length; i++) {
-		if (text[i] === '\\') {
-			i++;
-		} else if (text[i] === close) {
-			return i === text.length - 1;
-		} else if (open === '(' && text[i] === '(') {
+	let start = 1;
+	while (true) {
+		for (let i = start; i < text.length; i++) {
+			if (text[i] === '\\') {
+				i++;
+			} else if (text[i] === close) {
+				return isEmptyOrWhitespace(text.slice(i + 1));
+			} else if (open === '(' && text[i] === '(') {
+				return false;
+			}
+		}
+
+		// Inline titles must fit in the reported range. A next-line title can span non-blank lines.
+		if (inlineTitle !== undefined || ++line >= doc.lineCount) {
 			return false;
 		}
+		text = getLine(doc, line);
+		if (/^[\t ]*$/.test(text)) {
+			return false;
+		}
+		start = 0;
 	}
-	return allowContinuation;
 }
 
 export function getExistingDefinitionBlock(doc: ITextDocument, orderedDefinitions: readonly MdLinkDefinition[]): { startLine: number, endLine: number } | undefined {

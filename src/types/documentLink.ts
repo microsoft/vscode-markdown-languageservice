@@ -117,7 +117,7 @@ export interface MdLinkDefinition {
 	readonly kind: MdLinkKind.Definition;
 	/** Loose definitions remain navigable, but cleanup must not delete rendered paragraph text. */
 	readonly isInParagraph: boolean;
-	readonly hasContainerMarker: boolean;
+	readonly container: 'list' | 'blockquote' | undefined;
 	readonly source: MdLinkSource;
 	readonly ref: {
 		readonly range: lsp.Range;

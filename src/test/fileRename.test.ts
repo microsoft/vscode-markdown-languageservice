@@ -63,6 +63,21 @@ function assertEditsEqual(actualEdit: lsp.WorkspaceEdit, ...expectedTextEdits: R
 
 suite('File Rename', () => {
 
+	test('Move should update links in rendered text that resembles a definition', withStore(async (store) => {
+		const uri = workspacePath('doc.md');
+		const doc = new InMemoryDocument(uri, joinLines('Text', '[a]: [link](old.md)', '[b]: /home "Read [link](old.md)"'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const result = await getFileRenameEdits(store, [
+			{ oldUri: workspacePath('old.md'), newUri: workspacePath('new.md') },
+		], workspace);
+		assertEditsEqual(result!.edit, {
+			uri, edits: [
+				lsp.TextEdit.replace(lsp.Range.create(1, 12, 1, 18), 'new.md'),
+				lsp.TextEdit.replace(lsp.Range.create(2, 24, 2, 30), 'new.md'),
+			],
+		});
+	}));
+
 	test('Move should update only the HTML path, escaping quotes and preserving encoded fragments', withStore(async (store) => {
 		const uri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(uri, `<a data-href="lazy.md" href = 'old.md&#35;intro'>read</a>`);

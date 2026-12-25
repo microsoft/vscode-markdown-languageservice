@@ -105,6 +105,24 @@ suite('Hover', () => {
 		assert.deepStrictEqual(hover?.contents, { kind: lsp.MarkupKind.PlainText, value: definition });
 	}));
 
+	test('Should hover over the exact trimmed label including the last character', withStore(async (store) => {
+		for (const text of ['![photo][]', '[  photo  ]', '[   photo][]', '[text][  photo  ]']) {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(text, '', '[photo]: image.png'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const hover = await getHover(store, doc, { line: 0, character: text.lastIndexOf('o') }, workspace);
+			assert.ok(hover?.range, text);
+			assert.strictEqual(doc.getText(hover.range), 'photo');
+		}
+	}));
+
+	test('An indented greater-than sign in a multiline title should not change the winning definition', withStore(async (store) => {
+		const first = '[x]: old.md "first\n    > intro"';
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[x]', '', first, '[x]: new.md'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const hover = await getHover(store, doc, { line: 0, character: 1 }, workspace);
+		assert.deepStrictEqual(hover?.contents, { kind: lsp.MarkupKind.PlainText, value: first });
+	}));
+
 	test('Should include complete reference titles but not subsequent prose', withStore(async (store) => {
 		for (const definition of [
 			'[guide]: guide.md\n  "Next line"',

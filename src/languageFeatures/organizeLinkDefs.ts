@@ -31,7 +31,8 @@ export class MdOrganizeLinkDefinitionProvider {
 			if (link.kind === MdLinkKind.Definition) {
 				// Keep the entire group in place: moving just the first definition
 				// past a quoted duplicate would change which destination wins.
-				if (link.hasContainerMarker || (options.removeUnused && link.isInParagraph)) {
+				const { start, end } = link.source.range;
+				if (link.container || (link.isInParagraph && (options.removeUnused || start.line !== end.line))) {
 					fixed.add(byLabel.lookup(link.ref.text)!);
 					continue;
 				}

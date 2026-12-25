@@ -133,6 +133,26 @@ suite('Organize link definitions', () => {
 		assert.deepStrictEqual(await getOrganizeEdits(store, doc, true), []);
 	}));
 
+	test('Cleanup should keep definitions referenced in rendered definition-like text', withStore(async (store) => {
+		for (const text of ['Text\n[foo]: [live]', '  [live]: explanatory text', '[live]: explanatory text']) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(text, '', '[live]: foo.md'));
+			assert.deepStrictEqual(await getOrganizeEdits(store, doc, true), [], text);
+		}
+	}));
+
+	test('Organizing should not turn rendered lines into definitions or titles', withStore(async (store) => {
+		for (const text of [
+			'Text\n[foo]: file.md\n"Quoted prose"\nmore',
+			'Text\n[Guide]: /home\n---',
+			'| Header |\n| --- |\n| 1 |\n[r]: x.md',
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			for (const removeUnused of [false, true]) {
+				assert.deepStrictEqual(await getOrganizeEdits(store, doc, removeUnused), [], text);
+			}
+		}
+	}));
+
 	test('Should not move the winning definition past a quoted duplicate', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			'[x]: first', '', '> [X]: second', '', '[b]: last', '', '[x] [b]',

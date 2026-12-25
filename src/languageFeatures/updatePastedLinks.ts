@@ -5,35 +5,41 @@
 import { parse } from 'node-html-parser';
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
-import { HrefKind, LinkDefinitionSet, MdLinkDefinition } from '../types/documentLink.js';
+import { HrefKind, InternalHref, MdLinkDefinition, ReferenceLinkMap } from '../types/documentLink.js';
 import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument.js';
-import { comparePosition, isBefore, isBeforeOrEqual } from '../types/position.js';
+import { comparePosition, isBefore, isBeforeOrEqual, translatePosition } from '../types/position.js';
 import { rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
-import { removeNewUriExtIfNeeded } from '../util/mdLinks.js';
+import { hasExternalScheme, removeNewUriExtIfNeeded } from '../util/mdLinks.js';
 import { computeRelativePath, isSameResource } from '../util/path.js';
 import { URI } from '../util/vscodeUri.js';
 import { createAddDefinitionEdit } from './codeActions/extractLinkDef.js';
 import { MdLinkProvider } from './documentLinks.js';
 
-class PasteLinksCopyMetadata {
+interface CopiedDefinition {
+	readonly label: string;
+	readonly before: string;
+	readonly hrefText: string;
+	readonly after: string;
+	readonly internal?: InternalHref;
+}
 
-	static fromJSON(json: string): PasteLinksCopyMetadata {
-		const obj = JSON.parse(json);
-		return new PasteLinksCopyMetadata(URI.parse(obj.source), new LinkDefinitionSet(obj.links));
+function copyDefinition(doc: ITextDocument, definition: MdLinkDefinition): CopiedDefinition {
+	const { source, ref, href } = definition;
+	const start = translatePosition(ref.range.start, { characterDelta: -1 });
+	let before = doc.getText(lsp.Range.create(start, source.hrefRange.start));
+	let after = doc.getText(lsp.Range.create(source.hrefRange.end, source.range.end));
+	// Imported definitions are top-level. Strip only the source blockquote's
+	// markers, not literal '>' characters inside the title.
+	if (definition.container && source.range.start.line !== source.range.end.line) {
+		const depth = doc.getText(lsp.Range.create(source.range.start, start)).split('>').length - 1;
+		if (depth) {
+			const markers = new RegExp(`\\n(?:[ \\t]*>[ \\t]?){${depth}}`, 'g');
+			before = before.replace(markers, '\n');
+			after = after.replace(markers, '\n');
+		}
 	}
-
-	constructor(
-		readonly source: URI,
-		readonly links: LinkDefinitionSet | undefined,
-	) { }
-
-	toJSON(): string {
-		return JSON.stringify({
-			source: this.source.toString(),
-			links: this.links ? Array.from(this.links) : undefined,
-		});
-	}
+	return { label: ref.text, before, hrefText: source.hrefText, after, internal: href.kind === HrefKind.Internal ? href : undefined };
 }
 
 export class MdUpdatePastedLinksProvider {
@@ -55,8 +61,10 @@ export class MdUpdatePastedLinksProvider {
 			return '';
 		}
 
-		const metadata = new PasteLinksCopyMetadata(getDocUri(document), linkInfo.definitions);
-		return metadata.toJSON();
+		return JSON.stringify({
+			source: getDocUri(document).toString(),
+			definitions: Array.from(linkInfo.definitions, def => copyDefinition(document, def)),
+		});
 	}
 
 	async provideDocumentPasteEdits(
@@ -94,53 +102,21 @@ export class MdUpdatePastedLinksProvider {
 
 		const pastedRanges = this.#computedPastedRanges(sortedPastes, targetDocument, editedDoc);
 
-		const linksToRewrite = allLinks.links
-			// We only rewrite relative links and references
-			.filter(link => {
-				if (link.href.kind === HrefKind.Reference) {
-					return true;
-				}
-				return link.href.kind === HrefKind.Internal
-					&& !link.source.hrefText.startsWith('/') // No need to rewrite absolute paths
-					&& link.href.path.scheme === metadata.source.scheme && link.href.path.authority === metadata.source.authority; // Only rewrite links that are in the same workspace
-			})
-			// And the link be newly added (i.e. in one of the pasted ranges)
-			.filter(link => pastedRanges.some(range => rangeContains(range, link.source.range)));
-
-		// Generate edits
-		const newDefinitionsToAdd: MdLinkDefinition[] = [];
+		const targetDocUri = getDocUri(targetDocument);
+		const newDefinitionsToAdd = new Set<CopiedDefinition>();
 		const rewriteLinksEdits: lsp.TextEdit[] = [];
-		for (const link of linksToRewrite) {
+		for (const link of allLinks.links) {
+			if (!pastedRanges.some(range => rangeContains(range, link.source.range))) {
+				continue;
+			}
 			if (link.href.kind === HrefKind.Reference) {
-				// See if we've already added the def
-				if (new LinkDefinitionSet(newDefinitionsToAdd).lookup(link.href.ref)) {
-					continue;
+				const original = metadata.definitions.lookup(link.href.ref);
+				if (original && allLinks.definitions.lookup(link.href.ref)?.source.hrefText !== original.hrefText) {
+					newDefinitionsToAdd.add(original);
 				}
-
-				const originalRef = metadata.links?.lookup(link.href.ref);
-				if (!originalRef) {
-					continue;
-				}
-
-				// If there's an existing definition with the same exact ref, we don't need to add it again
-				if (allLinks.definitions.lookup(link.href.ref)?.source.hrefText === originalRef.source.hrefText) {
-					continue;
-				}
-
-				newDefinitionsToAdd.push(originalRef);
-
 			} else if (link.href.kind === HrefKind.Internal) {
-				const targetDocUri = getDocUri(targetDocument);
-				const newPathText = isSameResource(targetDocUri, link.href.path)
-					? ''
-					: computeRelativePath(targetDocUri, removeNewUriExtIfNeeded(this.#config, link.href, link.href.path));
-
-				if (typeof newPathText === 'undefined') {
-					continue;
-				}
-
 				const hrefText = editedDoc.getText(link.source.hrefRange);
-				const newHrefText = rebaseHref(hrefText, link.source.hrefText, newPathText);
+				const newHrefText = this.#rebaseLink(metadata.source, targetDocUri, link.href, link.source.hrefText, hrefText);
 				if (hrefText !== newHrefText) {
 					rewriteLinksEdits.push(lsp.TextEdit.replace(link.source.hrefRange, newHrefText));
 				}
@@ -148,7 +124,7 @@ export class MdUpdatePastedLinksProvider {
 		}
 
 		// If nothing was rewritten we can just use normal text paste
-		if (!rewriteLinksEdits.length && !newDefinitionsToAdd.length) {
+		if (!rewriteLinksEdits.length && !newDefinitionsToAdd.size) {
 			return;
 		}
 
@@ -188,20 +164,42 @@ export class MdUpdatePastedLinksProvider {
 		}
 
 		// Add an edit that inserts new definitions
-		if (newDefinitionsToAdd.length) {
+		if (newDefinitionsToAdd.size) {
 			const targetLinks = await this.#linkProvider.getLinks(targetDocument);
 			if (token.isCancellationRequested) {
 				return;
 			}
-			outEdits.push(createAddDefinitionEdit(targetDocument, Array.from(targetLinks.definitions), newDefinitionsToAdd.map(def => ({ placeholder: def.ref.text, definitionText: def.source.hrefText }))));
+			const definitions = Array.from(newDefinitionsToAdd, def => {
+				const href = def.internal
+					? this.#rebaseLink(metadata.source, targetDocUri, def.internal, def.hrefText, def.hrefText)
+					: def.hrefText;
+				return def.before + href + def.after;
+			});
+			outEdits.push(createAddDefinitionEdit(targetDocument, Array.from(targetLinks.definitions), definitions));
 		}
 
 		return outEdits;
 	}
 
-	#parseMetadata(rawCopyMetadata: string): PasteLinksCopyMetadata | undefined {
+	#rebaseLink(source: URI, target: URI, href: InternalHref, text: string, raw: string): string {
+		if (text.startsWith('/') || href.path.scheme !== source.scheme || href.path.authority !== source.authority) {
+			return raw;
+		}
+		const path = isSameResource(target, href.path)
+			? ''
+			: computeRelativePath(target, removeNewUriExtIfNeeded(this.#config, href, href.path));
+		return path === undefined ? raw : rebaseHref(raw, text, path);
+	}
+
+	#parseMetadata(rawCopyMetadata: string) {
 		try {
-			return PasteLinksCopyMetadata.fromJSON(rawCopyMetadata);
+			const data: { source: string; definitions: CopiedDefinition[] } = JSON.parse(rawCopyMetadata);
+			const definitions = new ReferenceLinkMap<CopiedDefinition>();
+			for (const def of data.definitions) {
+				const internal = def.internal && { ...def.internal, path: URI.revive(def.internal.path) };
+				definitions.set(def.label, { ...def, internal });
+			}
+			return { source: URI.parse(data.source), definitions };
 		} catch {
 			return undefined;
 		}
@@ -246,7 +244,11 @@ function rebaseHref(rawHref: string, href: string, newPath: string): string {
 	const uri = URI.from({ scheme: 'vscode-resource', path: './' + rebased.join('/') });
 	const prefix = uri.toString().slice('vscode-resource:./'.length);
 	const rawStart = rawHref === href ? suffixStart : getRawAttributeOffset(rawHref, suffixStart);
-	return prefix + (prefix && suffixStart < path.length ? '/' : '') + rawHref.slice(rawStart);
+	const suffix = rawHref.slice(rawStart);
+	if (!prefix && hasExternalScheme(href.slice(suffixStart))) {
+		return './' + suffix;
+	}
+	return prefix + (prefix && suffixStart < path.length ? '/' : '') + suffix;
 }
 
 function getRawAttributeOffset(rawHref: string, offset: number): number {

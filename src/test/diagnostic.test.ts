@@ -283,6 +283,13 @@ suite('Diagnostic Computer', () => {
 		]);
 	}));
 
+	test('ignoreLinks should treat a leading negative extglob as literal text', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '[see][!(note)] [see][!NOTE] [missing] [x](other.md) [x](#missing) [y](!(docs)/a.png)');
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { ignoreLinks: ['', '!(NOTE)', '!(docs)/*.+(jpg|png)'] });
+		assert.deepStrictEqual(orderDiagnosticsByRange(diagnostics).map(d => doc.getText(d.range)), ['!NOTE', 'missing', 'other.md', '#missing']);
+	}));
+
 	test('ignoreLinks should support ignoring header', withStore(async (store) => {
 		const doc1 = new InMemoryDocument(workspacePath('doc1.md'), joinLines(
 			`![i](#no-such)`,

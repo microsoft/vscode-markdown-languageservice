@@ -94,7 +94,7 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 
 		const definitionText = getLinkTargetText(doc, targetLink).trim();
 		const definitions = linkInfo.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[];
-		const defEdit = createAddDefinitionEdit(doc, definitions, [{ definitionText, placeholder }]);
+		const defEdit = createAddDefinitionEdit(doc, definitions, [`[${placeholder}]: ${definitionText}`]);
 		builder.insert(resource, defEdit.range.start, defEdit.newText);
 
 		const renamePosition = translatePosition(targetLink.source.targetRange.start, { characterDelta: 1 });
@@ -133,9 +133,9 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 	}
 }
 
-export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions: readonly MdLinkDefinition[], newDefs: ReadonlyArray<{ definitionText: string, placeholder: string }>): lsp.TextEdit {
+export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions: readonly MdLinkDefinition[], newDefs: readonly string[]): lsp.TextEdit {
 	const defBlock = getExistingDefinitionBlock(doc, existingDefinitions);
-	const newDefText = newDefs.map(({ definitionText, placeholder }) => `[${placeholder}]: ${definitionText}`).join('\n');
+	const newDefText = newDefs.join('\n');
 
 	if (!defBlock) {
 		return lsp.TextEdit.insert({ line: doc.lineCount, character: 0 }, '\n\n' + newDefText);

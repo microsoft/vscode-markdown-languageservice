@@ -6,7 +6,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser, Token, TokenWithMap } from '../parser.js';
 import { MdTableOfContentsProvider, TocEntry, TocHeaderEntry } from '../tableOfContents.js';
-import { HrefKind, MdLinkKind } from '../types/documentLink.js';
+import { MdLinkKind } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
 import { areRangesEqual, modifyRange, rangeContains } from '../types/range.js';
 import { getLine, ITextDocument } from '../types/textDocument.js';
@@ -352,7 +352,7 @@ async function createLinkRange(document: ITextDocument, cursorPos: lsp.Position,
 		return makeSelectionRange(link.source.hrefRange, makeSelectionRange(link.source.range, parent));
 	}
 
-	if (link.href.kind === HrefKind.Reference && areRangesEqual(link.source.targetRange, link.source.range)) {
+	if (areRangesEqual(link.source.targetRange, link.source.range)) {
 		return makeSelectionRange(link.source.targetRange, parent);
 	}
 

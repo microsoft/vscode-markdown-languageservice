@@ -737,6 +737,14 @@ suite('Smart select', () => {
 		assertNestedRangesEqual(ranges![1], [2, 2, 3, 14], [0, 0, 3, 14]);
 	});
 
+	test('Smart select should include the entire HTML link value without its quotes', async () => {
+		const text = '<a href="cat.md">read</a>';
+		const ranges = await getSelectionRangesForDocument(text, [lsp.Position.create(0, 9), lsp.Position.create(0, 14)]);
+		for (const selection of ranges!) {
+			assert.deepStrictEqual(selection.range, lsp.Range.create(0, 9, 0, 15));
+		}
+	});
+
 	test('Smart select of autolinks ', async () => {
 		const ranges = await getSelectionRangesForDocument(joinLines(
 			`a <http://${CURSOR}example.com> b`

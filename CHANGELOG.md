@@ -3,14 +3,14 @@
 ## Unreleased
 - Recognize external URI schemes with digits, `+`, `.` and `-` without treating Windows drive paths as external links.
 - Avoid duplicate links and overlapping edits inside Markdown destinations, titles and reference definitions.
-- Use the actual quoted HTML attribute for links, renames and file moves, preserving encoded fragments.
+- Use the actual quoted HTML attribute for links, smart selection, renames and file moves, preserving encoded fragments.
 - Show complete reference link definitions on hover, including multiline destinations and titles.
 - Preserve link destinations, titles, and duplicate order when organizing definitions. Match used labels by the same rules as reference navigation.
 - Avoid stack overflows when organizing thousands of scattered link definitions.
-- Preserve surrounding text when removing multiline link definitions.
+- Preserve rendered links, headings, tables and list markers when organizing or removing definitions.
 - Skip link detection in front matter identified by the Markdown parser.
 - Apply `ignoreLinks` patterns to missing reference labels and treat a leading `!` literally.
-- Preserve link targets and surrounding text when rebasing pasted Markdown and HTML links.
+- Preserve link targets, angle brackets and titles when pasting Markdown references and rebasing Markdown and HTML links.
 - Cancel superseded workspace cache computations when a document changes.
 
 ## 0.5.0 — June 9, 2026

@@ -39,6 +39,13 @@ suite('Remove link definition code action', () => {
 		assert.strictEqual(actions.length, 0);
 	}));
 
+	test('Should not remove the list marker of an unused or duplicate definition', withStore(async (store) => {
+		for (const text of ['- [u]: <file.md>\n  first\n- second', '1. [u]: <file.md>\n   first\n\n[u]: other.md\n\n[u]']) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			assert.strictEqual((await getActions(store, doc, { line: 0, character: text.indexOf('u') })).length, 0);
+		}
+	}));
+
 	test('Should remove a quoted definition including the title but not the next line', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			'> [doc]: <git+ssh:repo>', '>"See <web:other>"', '> following text',

@@ -515,6 +515,14 @@ suite('Link computer', () => {
 			['web:adjacent', 'web:label', 'web:standalone', 'web:visible']);
 	});
 
+	test('Should keep only the rendered links in loose definition destinations', async () => {
+		const links = await getLinksForText(joinLines(
+			'Text', '[foo]:[live]', '[bar]:', '  [go](target.md)', '[baz]: <web:visible>',
+			'', '[live]: <web:target> "Not [another](link.md)"',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['target.md', 'live', 'web:target', 'web:visible']);
+	});
+
 	test('Should respect blockquote depth when matching multiline definitions', async () => {
 		const links = await getLinksForText([
 			'> > [ref]:', '>> <doc.md>', ' > > "Title <web:one>', '>>more"',

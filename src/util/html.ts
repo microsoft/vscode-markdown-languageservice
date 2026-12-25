@@ -46,9 +46,7 @@ export function* getHtmlLinkAttributes(node: HTMLElement) {
 
 /** Find the source spelling of a decoded '#', skipping hashes inside other numeric references. */
 export function findHtmlFragmentSeparator(raw: string) {
-	const pattern = /&#(\d+|[xX][\da-fA-F]+);?|&num;|#/g;
-	let match;
-	while ((match = pattern.exec(raw))) {
+	for (const match of raw.matchAll(/&#(\d+|[xX][\da-fA-F]+);?|&num;|#/g)) {
 		// Prefixing with zero handles both decimal (35) and hexadecimal (x23) references.
 		if (!match[1] || Number('0' + match[1]) === '#'.charCodeAt(0)) {
 			return { index: match.index, text: match[0] };

@@ -292,6 +292,29 @@ suite('Organize link definitions', () => {
 		));
 	}));
 
+	test('Should keep the first matching definition when sorting and removing unused definitions', withStore(async (store) => {
+		const references = `[text][Link] [a] [missing]`;
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			references,
+			``,
+			`[Link]: https://example.com/first`,
+			`[a]: https://example.com/a`,
+			`[link]: https://example.com/second`,
+			`[ Link ]: https://example.com/third`,
+			`[unused]: https://example.com/unused`,
+		));
+
+		const edits = await getOrganizeEdits(store, doc, /* removeUnused */ true);
+		assert.strictEqual(doc.previewEdits(edits), joinLines(
+			references,
+			``,
+			`[a]: https://example.com/a`,
+			`[Link]: https://example.com/first`,
+			`[link]: https://example.com/second`,
+			`[ Link ]: https://example.com/third`,
+		));
+	}));
+
 	test('Should remove unused definitions when enabled', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`text [b] text`,

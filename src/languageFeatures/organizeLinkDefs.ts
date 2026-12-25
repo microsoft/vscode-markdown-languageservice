@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as lsp from 'vscode-languageserver-protocol';
-import { HrefKind, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
+import { HrefKind, MdLinkDefinition, MdLinkKind, ReferenceLinkMap } from '../types/documentLink.js';
 import { getLine, ITextDocument } from '../types/textDocument.js';
 import { maxLspUInt } from '../util/number.js';
 import { isEmptyOrWhitespace } from '../util/string.js';
@@ -43,20 +43,26 @@ export class MdOrganizeLinkDefinitionProvider {
 			}
 		}
 
-		// Then replace the actual block
-		const sortedDefs = [...definitions];
-		sortedDefs.sort((a, b) => a.ref.text.localeCompare(b.ref.text));
-
-		const newDefs = sortedDefs
-			.filter(def => {
-				if (!options.removeUnused) {
-					return true;
+		let newDefs: MdLinkDefinition[];
+		if (options.removeUnused) {
+			const usedGroups = new ReferenceLinkMap<MdLinkDefinition[]>();
+			for (const link of links.links) {
+				if (link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference) {
+					usedGroups.set(link.href.ref, []);
 				}
-				const definition = links.definitions.lookup(def.ref.text);
-				return links.links.some(link => {
-					return link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference && links.definitions.lookup(link.href.ref) === definition;
-				});
-			});
+			}
+			for (const def of definitions) {
+				usedGroups.lookup(def.ref.text)?.push(def);
+			}
+
+			// The first matching definition wins, so sort groups without reordering their members.
+			newDefs = [...usedGroups]
+				.filter(group => group.length > 0)
+				.sort((a, b) => a[0].ref.text.localeCompare(b[0].ref.text))
+				.flat();
+		} else {
+			newDefs = [...definitions].sort((a, b) => a.ref.text.localeCompare(b.ref.text));
+		}
 
 		const defBlock = newDefs
 			.map((def => `[${def.ref.text}]: ${def.source.hrefText}`))

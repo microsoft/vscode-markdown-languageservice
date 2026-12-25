@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
+- Preserve fragments such as `#page=3` in Markdown file links without overwriting fragments that identify embedded documents.
 
 ## 0.5.0 — June 9, 2026
 - Highlights from previous releases:

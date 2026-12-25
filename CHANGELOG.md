@@ -2,7 +2,8 @@
 
 ## Unreleased
 - Show complete reference link definitions on hover, including multiline destinations and titles.
-- Preserve surrounding text when organizing or removing multiline link definitions.
+- Preserve link destinations, titles, and duplicate order when organizing definitions. Match used labels by the same rules as reference navigation.
+- Preserve surrounding text when removing multiline link definitions.
 - Skip link detection in front matter identified by the Markdown parser.
 - Apply `ignoreLinks` patterns to missing reference labels and treat a leading `!` literally.
 - Preserve link targets and surrounding text when rebasing pasted Markdown and HTML links.

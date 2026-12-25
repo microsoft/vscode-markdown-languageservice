@@ -65,7 +65,7 @@ Currently supported language features:
 
 - Organize link definitions.
 
-	Groups and sorts link definitions in a file, optionally also removing unused definitions.
+	Groups and sorts link definitions without changing their Markdown syntax or which duplicate resolves first. Optional cleanup removes only definitions with no matching reference.
 
 -  Code actions
 

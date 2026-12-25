@@ -281,6 +281,54 @@ suite('Organize link definitions', () => {
 		));
 	}));
 
+	test('Should keep definitions resolved by shortcut, collapsed, full and image references', withStore(async (store) => {
+		const references = '[Alpha] [BETA][] [read][gamma] ![photo][delta]';
+		const a = '[ alpha ]: a.md';
+		const b = '[Beta]: b.md';
+		const c = '[ GAMMA ]: c.md';
+		const d = '[Delta]: d.png';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			references, '', c, b, '  [unused]: unused.md', a, d,
+		));
+
+		const edits = await getOrganizeEdits(store, doc, true);
+		assert.strictEqual(doc.previewEdits(edits), joinLines(references, '', a, b, d, c));
+	}));
+
+	test('Should preserve the winning destination and all equivalent definitions in both modes', withStore(async (store) => {
+		const references = '[read][link] [a]';
+		const a = '[a]: a.md';
+		const first = '[Link]: <first file.md> "First"';
+		const second = '[link]: second.md';
+		const third = '[ Link ]: third.md';
+		const unused = '[unused]: unused.md';
+		for (const removeUnused of [false, true]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+				references, '', first, unused, a, second, third,
+			));
+			const edits = await getOrganizeEdits(store, doc, removeUnused);
+			const result = doc.previewEdits(edits);
+			assert.strictEqual(result, joinLines(references, '', a, first, second, third, ...(removeUnused ? [] : [unused])));
+			assert.deepStrictEqual(await getOrganizeEdits(store, doc.replaceContents(result), removeUnused), []);
+		}
+	}));
+
+	test('Should move complete destinations and titles without reconstructing the Markdown', withStore(async (store) => {
+		const guide = '[guide]: <folder/file name.md#heading>  "Guide \\"title\\""';
+		const api = '[api]: api.md\t\'API title\'';
+		const empty = '[empty]: <> (Empty)';
+		const docs = '[docs]:\u00a0docs.md';
+		const text = 'See [guide], [api], [empty] and [docs].';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			guide, text, '', empty, docs, '[unused]: old.md', api,
+		));
+
+		const edits = await getOrganizeEdits(store, doc, true);
+		const result = doc.previewEdits(edits);
+		assert.strictEqual(result, joinLines('', text, '', api, docs, empty, guide));
+		assert.deepStrictEqual(await getOrganizeEdits(store, doc.replaceContents(result), true), []);
+	}));
+
 	test('Should remove unused definitions when enabled', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`text [b] text`,
@@ -295,6 +343,13 @@ suite('Organize link definitions', () => {
 			``,
 			`[b]: http://example.com`,
 		));
+	}));
+
+	test('Should remove the last unused definition without moving quoted prose or adding a block', withStore(async (store) => {
+		const prose = '"First line\nsecond line" begins a sentence.';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[unused]: file.md', prose));
+		const edits = await getOrganizeEdits(store, doc, true);
+		assert.strictEqual(doc.previewEdits(edits), joinLines('', prose));
 	}));
 
 	test('Should sort and remove unused definitions when enabled', withStore(async (store) => {

@@ -206,7 +206,7 @@ const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
 /**
  * Matches `[text]: link`
  */
-const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*(?:\r?\n[\t ]*)?)([^\s<]\S*|<(?:\\[<>]|[^<>\r\n])+>)/gm;
+const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t \u00a0]*(?:\r?\n[\t \u00a0]*)?)([^\s<]\S*|<(?:\\[<>]|[^<>\r\n])*>)/gm;
 
 function getDefinitionTitleRange(document: ITextDocument, text: string, destinationEnd: number, blockStarts: ReadonlySet<number>): lsp.Range | undefined {
 	const titlePattern = /(?:[\t ]*\r?\n[\t ]*|[\t ]+)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))(?=[\t ]*$)/msy;
@@ -387,7 +387,7 @@ export class MdLinkComputer {
 				const line = getLine(document, hrefStart.line);
 
 				// See if link looks like link definition
-				if (linkStart.character === 0 && line[match[0].length] === ':') {
+				if (line[linkStart.character + match[0].length] === ':' && !line.slice(0, linkStart.character).trim()) {
 					continue;
 				}
 

@@ -224,6 +224,17 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should locate the exact destination in empty and nonbreaking-space definitions', async () => {
+		const links = await getLinksForText(joinLines(
+			'[empty]: <> "Title"',
+			'[guide]:\u00a0docs.md',
+		));
+		assertLinksEqual(links, [
+			{ range: lsp.Range.create(0, 10, 0, 10), sourceText: '' },
+			{ range: lsp.Range.create(1, 9, 1, 16), sourceText: 'docs.md' },
+		]);
+	});
+
 	test('Should only find one link for definition (#141285)', async () => {
 		const links = await getLinksForText(joinLines(
 			'[Works]: https://example.com',

@@ -17,7 +17,7 @@ import { rangeContains } from '../types/range.js';
 import { ITextDocument, getDocUri } from '../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../util/editBuilder.js';
 import { escapeHtmlAttribute } from '../util/mdBuilder.js';
-import { escapeForAngleBracketLink, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks.js';
+import { escapeForAngleBracketLink, hasExternalScheme, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks.js';
 import { computeRelativePath } from '../util/path.js';
 import { tryDecodeUri } from '../util/uri.js';
 import { URI, Utils } from '../util/vscodeUri.js';
@@ -391,6 +391,9 @@ export function getLinkRenameEdit(link: MdLink, newPathText: string): lsp.TextEd
 
 	// TODO: this won't be correct if the file name contains `\`
 	newPathText = newPathText.replace(/\\/g, '/');
+	if (hasExternalScheme(newPathText)) {
+		newPathText = './' + newPathText;
+	}
 	if (link.source.htmlAttribute) {
 		return { range: link.source.hrefPathRange, newText: escapeHtmlAttribute(newPathText) };
 	}

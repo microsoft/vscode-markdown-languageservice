@@ -122,6 +122,12 @@ export class MdDocumentInfoCache<T> extends Disposable {
 	}
 }
 
+interface WorkspaceCacheEntry<T> {
+	readonly value: Lazy<Promise<T>>;
+	readonly cts: CancellationTokenSource;
+	wake: (() => void) | undefined;
+}
+
 /**
  * Cache of information across all markdown files in the workspace.
  *
@@ -130,10 +136,7 @@ export class MdDocumentInfoCache<T> extends Disposable {
  */
 export class MdWorkspaceInfoCache<T> extends Disposable {
 
-	readonly #cache = new ResourceMap<{
-		readonly value: Lazy<Promise<T>>;
-		readonly cts: CancellationTokenSource;
-	}>();
+	readonly #cache = new ResourceMap<WorkspaceCacheEntry<T>>();
 
 	#init?: Promise<void>;
 
@@ -192,22 +195,27 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 
 	#update(document: ITextDocument): void {
 		const uri = getDocUri(document);
-		this.#cancelComputation(uri);
+		const previous = this.#cache.get(uri);
 
-		const cts = new CancellationTokenSource();
-		this.#cache.set(uri, {
+		const entry: WorkspaceCacheEntry<T> = {
+			cts: new CancellationTokenSource(),
+			wake: undefined,
 			value: lazy(async () => {
-				const computation = this.#getValue(document, cts.token);
-				const latest = () => {
-					const current = this.#cache.get(uri);
-					return current && current.cts !== cts ? current.value.value : computation;
-				};
-				// Cancellation can resolve or reject. Adopt the replacement in either case,
-				// or preserve the original promise's result or error if it was not replaced.
-				return computation.then(latest, latest);
+				// A replacement can wake readers even if the old computation ignores cancellation.
+				const { promise: ready, resolve } = Promise.withResolvers<void>();
+				entry.wake = () => resolve();
+				const computation = this.#getValue(document, entry.cts.token);
+				computation.then(entry.wake, entry.wake);
+				await ready;
+				entry.wake = undefined;
+
+				const current = this.#cache.get(uri);
+				return current && current !== entry ? current.value.value : computation;
 			}),
-			cts
-		});
+		};
+		this.#cache.set(uri, entry);
+		this.#cancelComputation(previous);
+		previous?.wake?.();
 	}
 
 	#onDidChangeDocument(document: ITextDocument) {
@@ -215,12 +223,12 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 	}
 
 	#onDidDeleteDocument(resource: URI) {
-		this.#cancelComputation(resource);
+		const entry = this.#cache.get(resource);
 		this.#cache.delete(resource);
+		this.#cancelComputation(entry);
 	}
 
-	#cancelComputation(resource: URI) {
-		const entry = this.#cache.get(resource);
+	#cancelComputation(entry: WorkspaceCacheEntry<T> | undefined) {
 		if (entry) {
 			entry.cts.cancel();
 			entry.cts.dispose();

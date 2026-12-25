@@ -541,6 +541,22 @@ suite('Rename', () => {
 			});
 		}));
 
+		test('Path rename should keep scheme-like filenames local without changing the file name', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), '[text](old.md#part)');
+			const target = new InMemoryDocument(workspacePath('old.md'), '# Part');
+			const workspace = store.add(new InMemoryWorkspace([doc, target]));
+
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 8 }, 'git+ssh:notes.md', workspace);
+			assertEditsEqual(edit!, {
+				originalUri: target.$uri,
+				newUri: workspacePath('git+ssh:notes.md'),
+			}, {
+				uri: doc.$uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(0, 7, 0, 18), './git+ssh:notes.md#part'),
+				]
+			});
+		}));
+
 		test('Path rename using absolute file path should anchor to workspace root', withStore(async (store) => {
 			const uri = workspacePath('sub', 'doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(

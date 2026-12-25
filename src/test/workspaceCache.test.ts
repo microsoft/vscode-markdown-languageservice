@@ -137,6 +137,23 @@ suite('Workspace Cache', () => {
 		]);
 	}));
 
+	test('Pending readers should not wait for a computation that ignores cancellation', withStore(async (store) => {
+		const old = new InMemoryDocument(workspacePath('doc.md'), 'old');
+		const workspace = store.add(new InMemoryWorkspace([old]));
+		const started: string[] = [];
+		const cache = store.add(new MdWorkspaceInfoCache<string>(workspace, doc => {
+			started.push(doc.getText());
+			return doc === old ? new Promise<string>(() => {}) : Promise.resolve(doc.getText());
+		}));
+
+		const pending = cache.getForDocs([old]);
+		workspace.updateDocument(new InMemoryDocument(old.$uri, 'intermediate'));
+		workspace.updateDocument(new InMemoryDocument(old.$uri, 'latest'));
+		assert.deepStrictEqual(await pending, ['latest']);
+		assert.deepStrictEqual(await cache.values(), ['latest']);
+		assert.deepStrictEqual(started, ['old', 'latest']);
+	}));
+
 	test('Pending readers should see a failure from the current computation', withStore(async (store) => {
 		const old = new InMemoryDocument(workspacePath('doc.md'), 'old');
 		const workspace = store.add(new InMemoryWorkspace([old]));

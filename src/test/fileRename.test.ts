@@ -90,6 +90,23 @@ suite('File Rename', () => {
 		});
 	}));
 
+	test('Move should keep scheme-like filenames local in Markdown and HTML', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[link](sub/web.v1:notes.md) [root](/sub/web.v1:notes.md)',
+			'<a href="sub/web.v1:notes.md&#35;part">read</a>',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const result = await getFileRenameEdits(store, [
+			{ oldUri: workspacePath('sub', 'web.v1:notes.md'), newUri: workspacePath('web.v1:notes.md') },
+		], workspace);
+		const change = result?.edit.documentChanges?.[0];
+		assert.ok(lsp.TextDocumentEdit.is(change));
+		assert.strictEqual(doc.previewEdits(change.edits), joinLines(
+			'[link](./web.v1:notes.md) [root](/web.v1:notes.md)',
+			'<a href="./web.v1:notes.md&#35;part">read</a>',
+		));
+	}));
+
 	test('Rename should not drop links when a document changes during parsing', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), '[a](old.png)');
 		const workspace = store.add(new InMemoryWorkspace([doc]));

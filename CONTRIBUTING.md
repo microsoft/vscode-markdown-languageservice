@@ -6,14 +6,16 @@ Thanks for your interest in contributing to the VS Code Markdown Language Servic
 
 ### Prerequisites
 
-- Node.js 22 or newer
-- npm
+- Node.js 24.23.0 (see `.nvmrc`)
+- npm 11.21.3
 
 Install dependencies from the repository root:
 
 ```sh
-npm install
+npm ci
 ```
+
+The repository enforces these runtime versions and only permits reviewed dependency install scripts listed in `package.json`.
 
 ### Build
 

@@ -21,7 +21,6 @@ import { hasExternalScheme, resolveInternalDocumentLink } from '../util/mdLinks.
 import { NoLinkRanges } from '../util/noLinkRanges.js';
 import { parseLocationInfoFromFragment } from '../util/path.js';
 import { r } from '../util/string.js';
-import { tryDecodeUri } from '../util/uri.js';
 import { URI } from '../util/vscodeUri.js';
 import { IWorkspace, tryAppendMarkdownFileExtension } from '../workspace.js';
 import { MdDocumentInfoCache, MdWorkspaceInfoCache } from '../workspaceCache.js';
@@ -40,7 +39,7 @@ function createHref(
 ): ExternalHref | InternalHref | undefined {
 	if (hasExternalScheme(link)) {
 		try {
-			return { kind: HrefKind.External, uri: URI.parse(tryDecodeUri(link)) };
+			return { kind: HrefKind.External, uri: URI.parse(link), rawTarget: link };
 		} catch (e) {
 			console.warn(r`Failed to parse link ${link} in ${sourceDocUri.toString(true)}`);
 			return undefined;
@@ -97,7 +96,7 @@ function createMdLink(
 
 	let titleRange: lsp.Range | undefined;
 	if (titleMatch) {
-		const indexOfTitleInLink = fullMatch.indexOf(titleMatch);
+		const indexOfTitleInLink = fullMatch.indexOf(titleMatch, pre.length + rawLink.length);
 		if (indexOfTitleInLink >= 0) {
 			const titleStartOffset = linkStartOffset + indexOfTitleInLink;
 			titleRange = lsp.Range.create(
@@ -205,10 +204,13 @@ const referenceLinkPattern = new RegExp(
 	/**/r`|` +
 
 	// [shorthand] but not [!shorthand]
-	/****/r`\[(?!\!)\s*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)\s*\]` +
+	/****/r`\[(?!\!)[ \t\r\n]*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)[ \t\r\n]*\]` +
 	r`)` +
 	r`(?![\(])`,  // Must not be followed by a paren to avoid matching normal links
 	'gm');
+
+// Only spaces, tabs and line endings are padding in a reference label.
+const unpaddedReferenceLabel = /[^ \t\r\n](?:.*[^ \t\r\n])?/s;
 
 /**
  * Matches `<http://example.com>`
@@ -385,8 +387,8 @@ export class MdLinkComputer {
 			}
 
 			const { ref, prefix, shorthand, text: label } = match.groups;
-			const explicitRef = ref?.trim();
-			const reference = explicitRef || (shorthand ?? label).trim();
+			const explicitRef = ref && unpaddedReferenceLabel.exec(ref)?.[0];
+			const reference = explicitRef || unpaddedReferenceLabel.exec(shorthand ?? label)?.[0];
 			if (!reference) {
 				continue;
 			}
@@ -786,7 +788,7 @@ export class MdLinkProvider extends Disposable {
 			case HrefKind.External: {
 				return {
 					range: link.source.hrefRange,
-					target: link.href.uri.toString(true),
+					target: link.href.rawTarget,
 				};
 			}
 			case HrefKind.Internal: {

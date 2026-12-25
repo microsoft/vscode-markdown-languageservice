@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
 - Preserve fragments such as `#page=3` in Markdown file links without overwriting fragments that identify embedded documents.
 - Recognize external URI schemes with digits, `+`, `.` and `-` while keeping Windows drive paths and renamed files with scheme-like names local.
 - Avoid duplicate links and overlapping edits inside Markdown destinations, titles and reference definitions.

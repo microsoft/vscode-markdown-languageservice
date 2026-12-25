@@ -14,6 +14,7 @@ export enum HrefKind {
 export interface ExternalHref {
 	readonly kind: HrefKind.External;
 	readonly uri: URI;
+	readonly rawTarget: string;
 }
 
 export interface InternalHref {
@@ -161,7 +162,14 @@ export class LinkDefinitionSet implements Iterable<MdLinkDefinition> {
 }
 
 function normalizeRefName(ref: string): string {
-	return ref.normalize().trim().toLowerCase();
+	// CommonMark folds case and collapses spaces, tabs and line endings, but does not compose Unicode accents.
+	const label = ref.replace(/[ \t\r\n]+/g, ' ').replace(/^ | $/g, '');
+
+	// Lower then upper handles expansions such as sharp S to SS. Dotless i must stay distinct from I.
+	const lower = label.toLowerCase();
+	return lower.includes('\u0131')
+		? lower.replace(/[^\u0131]+/gu, part => part.toUpperCase())
+		: lower.toUpperCase();
 }
 
 export function* getReferenceLabelMatches(links: Iterable<MdLink>, ref: string): Iterable<{ link: MdLink; range: lsp.Range }> {

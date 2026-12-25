@@ -89,6 +89,17 @@ suite('Link computer', () => {
 		]);
 	});
 
+	for (const title of ['"title"', `'title'`, '(title)']) {
+		for (const prefix of [`a [${title}](file.md `, `a [text](file${title}.md `]) {
+			test(`Should locate the title ${title} after the link destination in ${prefix}`, async () => {
+				const links = await getLinksForText(`${prefix}${title}) b`);
+				assert.strictEqual(links.length, 1);
+				assert.ok(links[0].source.titleRange);
+				assertRangeEqual(links[0].source.titleRange, lsp.Range.create(0, prefix.length, 0, prefix.length + title.length));
+			});
+		}
+	}
+
 	test('Should handle links with escaped characters in name (#35245)', async () => {
 		const links = await getLinksForText('a [b\\]](./file)');
 		assertLinksEqual(links, [
@@ -973,6 +984,16 @@ suite('Link computer', () => {
 			lsp.Range.create(1, 8, 1, 14),
 		]);
 	});
+
+	for (const path of ['', 'doc.md', 'some doc.md']) {
+		test(`Should locate angle bracket definition fragments after path ${JSON.stringify(path)}`, async () => {
+			const links = await getLinksForText(`[ref]: <${path}#heading>`);
+			assert.strictEqual(links.length, 1);
+			assert.strictEqual(links[0].source.hrefPathText, path);
+			assert.ok(links[0].source.hrefFragmentRange);
+			assertRangeEqual(links[0].source.hrefFragmentRange, lsp.Range.create(0, 9 + path.length, 0, 16 + path.length));
+		});
+	}
 });
 
 
@@ -1176,6 +1197,18 @@ suite('Link provider', () => {
 			`[link](${exampleUrl})`
 		));
 		assert.strictEqual(links[0].target, exampleUrl);
+	});
+
+	test('Should preserve encoded external link targets', async () => {
+		const encodedPathUrl = 'https://firebasestorage.googleapis.com/v0/b/brewlangerie.appspot.com/o/products%2FzVNZkudXJyq8bPGTXUxx%2FBetterave-Sesame.jpg?alt=media&token=0b2310c4-3ea6-4207-bbde-9c3710ba0437';
+		const textFragmentUrl = 'https://ffmpeg.org/ffmpeg-all.html?test=a%23b%20c#:~:text=%2Dversion';
+		const links = await getLinksForFile(joinLines(
+			`[encoded-path](${encodedPathUrl})`,
+			`[text-fragment](${textFragmentUrl})`,
+		));
+
+		assert.strictEqual(links[0].target, encodedPathUrl);
+		assert.strictEqual(links[1].target, textFragmentUrl);
 	});
 
 	test('Should resolve href fragment links in angle brackets', async () => {

@@ -140,6 +140,25 @@ suite('Update pasted links', () => {
 		assert.strictEqual(result, 'Go <img src = "sub/s[1](copy).png"> [real](sub/file.md)');
 	}));
 
+	test('Should rebase multiline links without treating label text as a definition', withStore(async (store) => {
+		const text = joinLines(
+			'> [first', '> [ref]: second](doc.md)',
+			'', '![first', '[alt]:', '  second](image.png)',
+			'', '[first', '[url]: second](https://example.com)',
+		);
+		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), text);
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, joinLines(
+			'> [first', '> [ref]: second](sub/doc.md)',
+			'', '![first', '[alt]:', '  second](sub/image.png)',
+			'', '[first', '[url]: second](https://example.com)',
+		));
+	}));
+
 	test('Should keep a scheme-like filename relative after rebasing', withStore(async (store) => {
 		const copyFrom = new InMemoryDocument(workspacePath('source.md'), '');
 		const pasteTo = new InMemoryDocument(workspacePath('sub/target.md'), '');

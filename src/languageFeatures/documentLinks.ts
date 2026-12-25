@@ -11,7 +11,8 @@ import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser, Token } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
-import { arePositionsEqual, comparePosition, translatePosition } from '../types/position.js';
+import { arePositionsEqual, comparePosition, isBefore, translatePosition } from '../types/position.js';
+import { rangeIntersects } from '../types/range.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
@@ -280,14 +281,21 @@ export class MdLinkComputer {
 		const links = [...inlineLinks, ...this.#getReferenceLinks(document, referenceRanges)];
 		const autoLinks = Array.from(this.#getAutoLinks(document, targets.concatInline(attributes)));
 		const html = htmlLinks.filter(link => !targets.contains(link.source.hrefRange.start, 'html_block'));
-		// Never edit both a rendered link and a loose definition containing it.
-		const linkedLines = definitions.some(def => def.isInParagraph)
-			? new Set([...links, ...autoLinks, ...html].map(link => link.source.range.start.line))
-			: undefined;
+		// Definitions are in document order, but rendered links are grouped by kind.
+		const renderedRanges = definitions.some(def => def.isInParagraph)
+			? [...links, ...autoLinks, ...html].map(link => link.source.range).sort((a, b) => comparePosition(a.start, b.start))
+			: [];
+		let linkIndex = 0;
 		for (const def of definitions) {
-			if (!def.isInParagraph || !linkedLines?.has(def.source.hrefRange.start.line)) {
-				links.push(def);
+			if (def.isInParagraph) {
+				while (linkIndex < renderedRanges.length && isBefore(renderedRanges[linkIndex].end, def.source.range.start)) {
+					++linkIndex;
+				}
+				if (linkIndex < renderedRanges.length && rangeIntersects(renderedRanges[linkIndex], def.source.range)) {
+					continue;
+				}
 			}
+			links.push(def);
 		}
 		return links.concat(autoLinks, html);
 	}

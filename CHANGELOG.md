@@ -3,6 +3,7 @@
 ## Unreleased
 - Recognize external URI schemes with digits, `+`, `.` and `-` while keeping Windows drive paths and renamed files with scheme-like names local.
 - Avoid duplicate links and overlapping edits inside Markdown destinations, titles and reference definitions.
+- Keep text inside multiline link and image labels intact when updating pasted links.
 - Use the actual quoted HTML attribute for links, smart selection, renames and file moves, preserving encoded fragments.
 - Show complete reference link definitions on hover, including multiline destinations and titles.
 - Match reference labels consistently across navigation, highlights and rename when case or surrounding whitespace differs.

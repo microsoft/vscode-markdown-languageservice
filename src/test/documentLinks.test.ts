@@ -523,6 +523,14 @@ suite('Link computer', () => {
 		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['target.md', 'live', 'web:target', 'web:visible']);
 	});
 
+	test('Should ignore loose definitions inside a multiline label but keep adjacent ones', async () => {
+		const links = await getLinksForText(joinLines(
+			'[first', '[inside]: text', 'last](doc.md)',
+			'[outside]: other.md',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['doc.md', 'other.md']);
+	});
+
 	test('Should respect blockquote depth when matching multiline definitions', async () => {
 		const links = await getLinksForText([
 			'> > [ref]:', '>> <doc.md>', ' > > "Title <web:one>', '>>more"',

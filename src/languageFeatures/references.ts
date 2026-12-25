@@ -144,6 +144,7 @@ export class MdReferencesProvider extends Disposable {
 
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Internal
+				&& link.href.fragment
 				&& looksLikePathToResource(this.#configuration, link.href.path, getDocUri(document))
 				&& this.#parser.slugifier.fromFragment(link.href.fragment).equals(header.slug)
 			) {

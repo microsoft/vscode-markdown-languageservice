@@ -183,6 +183,42 @@ suite('Rename', () => {
 			});
 		}));
 
+		test('Rename on empty headers should preserve delimiters and leave file links alone', withStore(async (store) => {
+			for (const [source, expected] of [
+				['#', '# Title'],
+				['> #', '> # Title'],
+				['## ', '## Title'],
+				['- ### ###', '- ### Title ###'],
+			]) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), source);
+				const other = new InMemoryDocument(workspacePath('other.md'), '[file](doc.md) [top](doc.md#)');
+				const workspace = store.add(new InMemoryWorkspace([doc, other]));
+				const position = lsp.Position.create(0, source.indexOf('#'));
+				const info = await prepareRename(store, doc, position, workspace);
+				assert.ok(info?.placeholder);
+				assert.deepStrictEqual(info.range.start, info.range.end);
+
+				const edit = await getRenameEdits(store, doc, position, 'Title', workspace);
+				assert.strictEqual(edit!.documentChanges!.length, 1);
+				const change = edit!.documentChanges![0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), expected);
+			}
+		}));
+
+		test('Rename from the second line of a setext header should preserve the underline and update later anchors', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), '> Foo\r\n> More\r\n> ===\r\n\r\n# Bar\r\n\r\n[one](#foomore) [two](#bar)');
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = lsp.Position.create(1, 2);
+			const info = await prepareRename(store, doc, position, workspace);
+			assertRangeEqual(info!.range, lsp.Range.create(0, 2, 1, 6));
+
+			const edit = await getRenameEdits(store, doc, position, 'Bar', workspace);
+			const change = edit!.documentChanges![0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), '> Bar\r\n> ===\r\n\r\n# Bar\r\n\r\n[one](#bar) [two](#bar-1)');
+		}));
+
 		test('Rename on header should include trailing # that is part of header text', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(
@@ -398,6 +434,32 @@ suite('Rename', () => {
 					]
 				});
 			}
+		}));
+
+		test('Rename in a list should update links to a nested duplicate header across files', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				`- # Foo`,
+				``,
+				`    # Bar`,
+				``,
+				`[one](#foo) [two](#bar)`,
+			));
+			const other = new InMemoryDocument(workspacePath('other.md'), '[one](doc.md#foo) [two](doc.md#bar)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 4 }, 'Bar', workspace);
+			assertEditsEqual(edit!, {
+				uri: doc.$uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(4, 19, 4, 22), 'bar-1'),
+					lsp.TextEdit.replace(lsp.Range.create(0, 4, 0, 7), 'Bar'),
+					lsp.TextEdit.replace(lsp.Range.create(4, 7, 4, 10), 'bar'),
+				]
+			}, {
+				uri: other.$uri, edits: [
+					lsp.TextEdit.replace(lsp.Range.create(0, 31, 0, 34), 'bar-1'),
+					lsp.TextEdit.replace(lsp.Range.create(0, 13, 0, 16), 'bar'),
+				]
+			});
 		}));
 
 		test('Rename should remove ids when renaming duplicated header to new name', withStore(async (store) => {

@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Preserve Markdown heading syntax and update links to duplicate headings when renaming in lists, block quotes, and multiline Setext headings.
+
 ## 0.5.0 — June 9, 2026
 - Highlights from previous releases:
 	- HTML id support.

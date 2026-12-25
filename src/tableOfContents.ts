@@ -190,17 +190,21 @@ export class TableOfContents {
 
 			const lineNumber = open.map[0];
 			const line = getLine(document, lineNumber);
+			const inline = body.find(token => token.type === 'inline');
+			// The inline map covers all title lines but excludes the Setext underline.
+			const lastLineNumber = inline?.map ? inline.map[1] - 1 : Math.max(lineNumber, open.map[1] - 2);
+			const lastLine = lastLineNumber === lineNumber ? line : getLine(document, lastLineNumber);
 			const bodyText = TableOfContents.#getHeaderTitleAsPlainText(body);
 			const slug = slugBuilder.add(bodyText);
 
 			const headerLocation: lsp.Location = {
 				uri: docUri.toString(),
-				range: lsp.Range.create(lineNumber, 0, lineNumber, line.length)
+				range: lsp.Range.create(lineNumber, 0, lastLineNumber, lastLine.length)
 			};
 
 			const headerTextLocation: lsp.Location = {
 				uri: docUri.toString(),
-				range: TableOfContents.#getHeaderTextRange(open, body, lineNumber, line)
+				range: TableOfContents.#getHeaderTextRange(open.markup, inline?.content, headerLocation.range, line, lastLine)
 			};
 
 			toc.push({
@@ -241,21 +245,30 @@ export class TableOfContents {
 		});
 	}
 
-	static #getHeaderTextRange(open: Token, body: readonly Token[], lineNumber: number, line: string): lsp.Range {
-		const rawText = body.find(token => token.type === 'inline')?.content;
-		if (rawText && !rawText.includes('\n')) {
-			// The line may start with block quote or list markers, which never contain `#`.
-			// ATX header text follows the opening `#`s and may be followed by a closing sequence.
-			// Setext header text ends the line.
-			const start = open.markup.startsWith('#')
-				? line.indexOf(rawText, line.indexOf(open.markup) + open.markup.length)
-				: line.lastIndexOf(rawText);
+	static #getHeaderTextRange(markup: string, rawText: string | undefined, range: lsp.Range, line: string, lastLine: string): lsp.Range {
+		const isAtx = markup.startsWith('#');
+		const markerEnd = isAtx ? line.indexOf(markup) + markup.length : 0;
+		const firstLine = isAtx ? rawText : rawText?.split('\n', 1)[0];
+		if (firstLine) {
+			// ATX text follows the opening hashes. Setext text ends the line,
+			// and continuation lines can have their own container prefixes.
+			const start = isAtx ? line.indexOf(firstLine, markerEnd) : line.lastIndexOf(firstLine);
 			if (start >= 0) {
-				return lsp.Range.create(lineNumber, start, lineNumber, start + rawText.length);
+				const end = range.start.line === range.end.line ? start + firstLine.length : lastLine.trimEnd().length;
+				return lsp.Range.create(range.start.line, start, range.end.line, end);
 			}
 		}
 
-		return lsp.Range.create(lineNumber, line.match(/^#+\s*/)?.[0].length ?? 0, lineNumber, line.length - (line.match(/\s*#*$/)?.[0].length ?? 0));
+		// Empty ATX titles and parsers without matching inline source.
+		if (isAtx) {
+			const rest = line.slice(markerEnd);
+			const start = line.length - rest.trimStart().length;
+			const text = rest.replace(/[ \t]#+[ \t]*$/, '').trim();
+			return lsp.Range.create(range.start.line, start, range.start.line, start + text.length);
+		}
+
+		const prefix = line.match(/^(?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*/)?.[0] ?? '';
+		return lsp.Range.create(range.start.line, prefix.length, range.end.line, lastLine.length);
 	}
 
 	static #getHeaderLevel(markup: string): number {

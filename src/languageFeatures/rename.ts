@@ -9,12 +9,12 @@ import { LsConfiguration, defaultMarkdownFileExtension } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { ISlugifier } from '../slugify.js';
-import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
+import { MdTableOfContentsProvider, TableOfContents } from '../tableOfContents.js';
 import { HrefKind, InternalHref, MdLink, MdLinkKind, MdLinkSource } from '../types/documentLink.js';
 import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument.js';
 import { arePositionsEqual, translatePosition } from '../types/position.js';
 import { modifyRange, rangeContains } from '../types/range.js';
-import { ITextDocument, getDocUri } from '../types/textDocument.js';
+import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../util/editBuilder.js';
 import { escapeForAngleBracketLink, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks.js';
 import { computeRelativePath } from '../util/path.js';
@@ -88,7 +88,8 @@ export class MdRenameProvider {
 		const triggerRef = allRefsInfo.triggerRef;
 		switch (triggerRef.kind) {
 			case MdReferenceKind.Header: {
-				return { range: triggerRef.header.idDeclarationLocation.range, placeholder: triggerRef.header.text };
+				// VS Code rejects a rename location with an empty placeholder.
+				return { range: triggerRef.header.idDeclarationLocation.range, placeholder: triggerRef.header.text || l10n.t('Untitled heading') };
 			}
 			case MdReferenceKind.HtmlId: {
 				return { range: triggerRef.htmlId.declarationLocation.range, placeholder: triggerRef.htmlId.text };
@@ -110,7 +111,7 @@ export class MdRenameProvider {
 				if (hrefFragmentRange && rangeContains(hrefFragmentRange, position)) {
 					const headerDeclaration = this.#findHeaderDeclaration(allRefsInfo.references);
 					if (headerDeclaration) {
-						return { range: hrefFragmentRange, placeholder: headerDeclaration.header.text };
+						return { range: hrefFragmentRange, placeholder: headerDeclaration.header.text || l10n.t('Untitled heading') };
 					}
 					const htmlIdDeclaration = this.#findHtmlIdDeclaration(allRefsInfo.references);
 					if (htmlIdDeclaration) {
@@ -211,6 +212,7 @@ export class MdRenameProvider {
 	async #renameFragment(allRefsInfo: MdReferencesResponse, newHeaderText: string, token: lsp.CancellationToken): Promise<lsp.WorkspaceEdit | undefined> {
 		const builder = new WorkspaceEditBuilder();
 		let newSlug = this.#slugifier.fromHeading(newHeaderText);
+		let replacement = newHeaderText;
 
 		const existingHeader = allRefsInfo.references.find(x => x.kind === MdReferenceKind.Header);
 		if (existingHeader) {
@@ -238,8 +240,20 @@ export class MdRenameProvider {
 			}
 
 			if (doc) {
+				const range = existingHeader.header.idDeclarationLocation.range;
+				if (arePositionsEqual(range.start, range.end)) {
+					// Keep an inserted title separate from opening and closing hashes.
+					const line = getLine(doc, range.start.line);
+					if (line[range.start.character - 1] === '#') {
+						replacement = ' ' + replacement;
+					}
+					if (line[range.end.character] === '#') {
+						replacement += ' ';
+					}
+				}
+
 				const editedDoc = new InMemoryDocument(URI.parse(existingHeader.location.uri), doc.getText(), tempDocVersion)
-					.applyEdits([lsp.TextEdit.replace(existingHeader.location.range, '# ' + newHeaderText)]);
+					.applyEdits([lsp.TextEdit.replace(range, replacement)]);
 
 				const [oldToc, newToc] = await Promise.all([
 					this.#tableOfContentProvider.getForDocument(doc),
@@ -249,7 +263,7 @@ export class MdRenameProvider {
 					return;
 				}
 
-				const changedHeaders: TocEntry[] = [];
+				const changedHeaders: { position: lsp.Position; slug: string }[] = [];
 				oldToc.entries.forEach((oldEntry, index) => {
 					const newEntry = newToc.entries[index];
 					if (!newEntry) {
@@ -261,20 +275,21 @@ export class MdRenameProvider {
 						return;
 					}
 
-					if (newEntry && !oldEntry.slug.equals(newEntry.slug)) {
-						changedHeaders.push(newEntry);
+					if (!oldEntry.slug.equals(newEntry.slug)) {
+						// A multiline rename can move subsequent headers. Look up references in the original document.
+						changedHeaders.push({ position: oldEntry.declarationLocation.range.start, slug: newEntry.slug.value });
 					}
 				});
 
 				for (const changedHeader of changedHeaders) {
-					const refs = await this.#getAllReferences(doc, changedHeader.declarationLocation.range.start, token);
+					const refs = await this.#getAllReferences(doc, changedHeader.position, token);
 					if (token.isCancellationRequested) {
 						return;
 					}
 
 					for (const ref of refs?.references ?? []) {
 						if (ref.kind === MdReferenceKind.Link) {
-							builder.replace(ref.link.source.resource, ref.link.source.hrefFragmentRange ?? ref.location.range, changedHeader.slug.value);
+							builder.replace(ref.link.source.resource, ref.link.source.hrefFragmentRange ?? ref.location.range, changedHeader.slug);
 						}
 					}
 				}
@@ -284,7 +299,7 @@ export class MdRenameProvider {
 		for (const ref of allRefsInfo.references) {
 			switch (ref.kind) {
 				case MdReferenceKind.Header:
-					builder.replace(URI.parse(ref.location.uri), ref.header.idDeclarationLocation.range, newHeaderText);
+					builder.replace(URI.parse(ref.location.uri), ref.header.idDeclarationLocation.range, replacement);
 					break;
 
 				case MdReferenceKind.HtmlId:

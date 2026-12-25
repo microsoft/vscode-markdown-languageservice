@@ -5,7 +5,18 @@
   "author": "Microsoft Corporation",
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": "^24.23.0",
+    "npm": "^11.21.3"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.23.0"
+    },
+    "packageManager": {
+      "name": "npm",
+      "version": "^11.21.3"
+    }
   },
   "type": "module",
   "main": "./out/index.js",
@@ -47,6 +58,9 @@
   },
   "overrides": {
     "serialize-javascript": "7.0.5"
+  },
+  "allowScripts": {
+    "fsevents@2.3.3": true
   },
   "scripts": {
     "api-extractor": "mkdirp etc && npx api-extractor run --local",

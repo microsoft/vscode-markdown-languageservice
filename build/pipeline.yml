@@ -26,6 +26,8 @@ extends:
   parameters:
     npmPackages:
       - name: vscode-markdown-languageservice
+        nodeVersion: 24.23.0
+        publishNpmVersion: 11.21.3
 
         buildSteps:
           - script: npm ci
@@ -40,13 +42,13 @@ extends:
         testPlatforms:
           - name: Linux
             nodeVersions:
-              - 22.x
+              - 24.23.0
           - name: MacOS
             nodeVersions:
-              - 22.x
+              - 24.23.0
           - name: Windows
             nodeVersions:
-              - 22.x
+              - 24.23.0
 
         testSteps:
           - script: npm ci

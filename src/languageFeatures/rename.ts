@@ -150,7 +150,7 @@ export class MdRenameProvider {
 		if (triggerRef.kind === MdReferenceKind.Link && (
 			(triggerRef.link.kind === MdLinkKind.Definition && rangeContains(triggerRef.link.ref.range, position)) || triggerRef.link.href.kind === HrefKind.Reference
 		)) {
-			return this.#renameReferenceLinks(allRefsInfo, newName);
+			return this.#renameReferenceLinks(document, allRefsInfo, newName, token);
 		} else if (triggerRef.kind === MdReferenceKind.Link && triggerRef.link.href.kind === HrefKind.External) {
 			return this.#renameExternalLink(allRefsInfo, newName);
 		} else if (triggerRef.kind === MdReferenceKind.Header || triggerRef.kind === MdReferenceKind.HtmlId || (triggerRef.kind === MdReferenceKind.Link && triggerRef.link.source.hrefFragmentRange && rangeContains(triggerRef.link.source.hrefFragmentRange, position) && (triggerRef.link.kind === MdLinkKind.Definition || triggerRef.link.kind === MdLinkKind.Link && triggerRef.link.href.kind === HrefKind.Internal))) {
@@ -340,16 +340,30 @@ export class MdRenameProvider {
 		return builder.getEdit();
 	}
 
-	#renameReferenceLinks(allRefsInfo: MdReferencesResponse, newName: string): lsp.WorkspaceEdit {
+	async #renameReferenceLinks(document: ITextDocument, allRefsInfo: MdReferencesResponse, newName: string, token: lsp.CancellationToken): Promise<lsp.WorkspaceEdit | undefined> {
+		const toc = await this.#tableOfContentProvider.getForDocument(document);
+		if (token.isCancellationRequested) {
+			return;
+		}
 		const builder = new WorkspaceEditBuilder();
 
 		for (const ref of allRefsInfo.references) {
-			if (ref.kind === MdReferenceKind.Link) {
-				if (ref.link.kind === MdLinkKind.Definition) {
-					builder.replace(ref.link.source.resource, ref.link.ref.range, newName);
+			if (ref.kind !== MdReferenceKind.Link) {
+				continue;
+			}
+			const { link } = ref;
+			if (link.kind === MdLinkKind.Definition) {
+				builder.replace(link.source.resource, link.ref.range, newName);
+			} else if (link.href.kind === HrefKind.Reference && link.href.form !== 'full' && toc.lookupByPosition(link.source.hrefRange.start)?.kind === 'header') {
+				// Make the label explicit so the visible heading text and its slug stay unchanged.
+				const end = link.source.range.end;
+				if (link.href.form === 'shortcut') {
+					builder.insert(link.source.resource, end, `[${newName}]`);
 				} else {
-					builder.replace(ref.link.source.resource, ref.link.source.hrefFragmentRange ?? ref.location.range, newName);
+					builder.insert(link.source.resource, translatePosition(end, { characterDelta: -1 }), newName);
 				}
+			} else {
+				builder.replace(link.source.resource, ref.location.range, newName);
 			}
 		}
 

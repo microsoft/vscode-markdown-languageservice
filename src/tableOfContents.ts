@@ -9,6 +9,7 @@ import { URI } from './util/vscodeUri.js';
 import { ILogger, LogLevel } from './logging.js';
 import { IMdParser, Token } from './parser.js';
 import { ISlug, ISlugifier } from './slugify.js';
+import { rangeContains } from './types/range.js';
 import { getDocUri, getLine, ITextDocument } from './types/textDocument.js';
 import { Disposable } from './util/dispose.js';
 import { NoLinkRanges } from './util/noLinkRanges.js';
@@ -377,6 +378,10 @@ export class TableOfContents {
 	public lookupByFragment(fragmentText: string): TocEntry | undefined {
 		const slug = this.#slugifier.fromFragment(fragmentText);
 		return this.entries.find(entry => entry.slug.equals(slug));
+	}
+
+	public lookupByPosition(position: lsp.Position): TocEntry | undefined {
+		return this.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
 	}
 
 	public lookupByHeading(text: string): TocEntry | undefined {

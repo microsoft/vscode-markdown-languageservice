@@ -296,6 +296,24 @@ suite('Rename', () => {
 			});
 		}));
 
+		test('Rename on an unresolved reference in a heading should rename the heading', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'# API [v2]',
+				'',
+				'[jump](#api-v2)',
+				'[v2]',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = lsp.Position.create(0, 8);
+
+			const info = await prepareRename(store, doc, position, workspace);
+			assert.strictEqual(info?.placeholder, 'API [v2]');
+			const edit = await getRenameEdits(store, doc, position, 'New API', workspace);
+			const change = edit!.documentChanges![0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines('# New API', '', '[jump](#new-api)', '[v2]'));
+		}));
+
 		test('Rename on header should include trailing # that is part of header text', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(
@@ -564,6 +582,50 @@ suite('Rename', () => {
 	});
 
 	suite('Reference rename', () => {
+		test('Rename should preserve the displayed text of shortcut and collapsed references in headings', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'# [Guide]',
+				'',
+				'> See',
+				'> [guide][]',
+				'> ===',
+				'',
+				'[jump](#guide) [other](#seeguide)',
+				'[Guide] [read][Guide]',
+				'',
+				'[Guide]: /home',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			for (const position of [lsp.Position.create(0, 4), lsp.Position.create(3, 4), lsp.Position.create(9, 2)]) {
+				const edit = await getRenameEdits(store, doc, position, 'Manual', workspace);
+				const change = edit!.documentChanges![0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), joinLines(
+					'# [Guide][Manual]',
+					'',
+					'> See',
+					'> [guide][Manual]',
+					'> ===',
+					'',
+					'[jump](#guide) [other](#seeguide)',
+					'[Manual] [read][Manual]',
+					'',
+					'[Manual]: /home',
+				));
+			}
+		}));
+
+		test('Rename on an unresolved reference outside a heading should leave heading text alone', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# API [v2]', '', '[v2] [see][v2]'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			const edit = await getRenameEdits(store, doc, { line: 2, character: 2 }, 'v3', workspace);
+			const change = edit!.documentChanges![0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines('# API [v2]', '', '[v3] [see][v3]'));
+		}));
+
 		test('Rename on reference should rename references and definition', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(

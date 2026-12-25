@@ -16,6 +16,7 @@ import { isSameResource, looksLikeMarkdownUri, looksLikePathToResource } from '.
 import { URI } from '../util/vscodeUri.js';
 import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
 import { MdWorkspaceInfoCache } from '../workspaceCache.js';
+import { getMatchingReferenceLinks } from './documentLinks.js';
 
 export enum MdReferenceKind {
 	Link = 1,
@@ -103,10 +104,10 @@ export class MdReferencesProvider extends Disposable {
 
 		const link = findLinkAtPosition(docLinks, position);
 		if (link) {
-			if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
-				return Array.from(this.#getReferencesToLinkReference(docLinks, link.ref.text, { resource: getDocUri(document), range: link.ref.range }));
+			const refs = await this.#getReferencesToLink(document, docLinks, link, position, token);
+			if (refs) {
+				return refs;
 			}
-			return this.#getReferencesToLink(docLinks, link, position, token);
 		}
 
 		const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
@@ -114,7 +115,7 @@ export class MdReferencesProvider extends Disposable {
 			return [];
 		}
 
-		const header = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
+		const header = toc.lookupByPosition(position);
 		if (header?.kind === 'header') {
 			return this.getReferencesToHeader(document, header, token);
 		} else if (header?.kind === 'html-id') {
@@ -203,9 +204,20 @@ export class MdReferencesProvider extends Disposable {
 		return references;
 	}
 
-	async #getReferencesToLink(docLinks: Iterable<MdLink>, sourceLink: MdLink, triggerPosition: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
-		if (sourceLink.href.kind === HrefKind.Reference) {
-			return Array.from(this.#getReferencesToLinkReference(docLinks, sourceLink.href.ref, { resource: sourceLink.source.resource, range: sourceLink.source.hrefRange }));
+	async #getReferencesToLink(document: ITextDocument, docLinks: readonly MdLink[], sourceLink: MdLink, triggerPosition: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[] | undefined> {
+		if (sourceLink.href.kind === HrefKind.Reference || (sourceLink.kind === MdLinkKind.Definition && rangeContains(sourceLink.ref.range, triggerPosition))) {
+			const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
+			if (token.isCancellationRequested) {
+				return [];
+			}
+			const refs = getMatchingReferenceLinks(docLinks, sourceLink, toc);
+			return refs.length ? refs.map(link => ({
+				kind: MdReferenceKind.Link,
+				isTriggerLocation: link === sourceLink,
+				isDefinition: link.kind === MdLinkKind.Definition,
+				link,
+				location: { uri: document.uri, range: this.#getPathRange(link) },
+			})) : undefined;
 		}
 
 		// Otherwise find all occurrences of the link in the workspace
@@ -311,33 +323,6 @@ export class MdReferencesProvider extends Disposable {
 				link,
 				location: { uri: link.source.resource.toString(), range: pathRange },
 			};
-		}
-	}
-
-	*#getReferencesToLinkReference(allLinks: Iterable<MdLink>, refToFind: string, from: { resource: URI; range: lsp.Range }): Iterable<MdReference> {
-		for (const link of allLinks) {
-			let ref: string;
-			if (link.kind === MdLinkKind.Definition) {
-				ref = link.ref.text;
-			} else if (link.href.kind === HrefKind.Reference) {
-				ref = link.href.ref;
-			} else {
-				continue;
-			}
-
-			if (ref === refToFind && link.source.resource.fsPath === from.resource.fsPath) {
-				const isTriggerLocation = from.resource.fsPath === link.source.resource.fsPath && (
-					(link.href.kind === HrefKind.Reference && areRangesEqual(from.range, link.source.hrefRange)) || (link.kind === MdLinkKind.Definition && areRangesEqual(from.range, link.ref.range)));
-
-				const pathRange = this.#getPathRange(link);
-				yield {
-					kind: MdReferenceKind.Link,
-					isTriggerLocation,
-					isDefinition: link.kind === MdLinkKind.Definition,
-					link,
-					location: { uri: from.resource.toString(), range: pathRange },
-				};
-			}
 		}
 	}
 

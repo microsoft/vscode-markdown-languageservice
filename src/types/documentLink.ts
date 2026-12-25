@@ -26,6 +26,7 @@ export interface InternalHref {
 export interface ReferenceHref {
 	readonly kind: HrefKind.Reference;
 	readonly ref: string;
+	readonly form: 'shortcut' | 'collapsed' | 'full';
 }
 
 export type LinkHref = ExternalHref | InternalHref | ReferenceHref;

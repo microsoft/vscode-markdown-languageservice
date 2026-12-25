@@ -41,14 +41,17 @@ export class MdDefinitionProvider {
 			if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
 				return this.#getDefinitionOfRef(link.ref.text, docLinks);
 			}
-			return this.#getDefinitionOfLink(link, docLinks, token);
+			const definition = await this.#getDefinitionOfLink(link, docLinks, token);
+			if (definition || link.href.kind !== HrefKind.Reference) {
+				return definition;
+			}
 		}
 
 		const toc = await this.#tocProvider.getForDocument(document);
 		if (token.isCancellationRequested) {
 			return [];
 		}
-		return toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position))?.declarationLocation;
+		return toc.lookupByPosition(position)?.declarationLocation;
 	}
 
 	async #getDefinitionOfLink(sourceLink: MdLink, allLinksInFile: readonly MdLink[], token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {

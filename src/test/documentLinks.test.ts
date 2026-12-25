@@ -881,31 +881,60 @@ suite('Link provider', () => {
 		}
 	}
 
+	async function getTargetUri(provider: MdLinkProvider, link: lsp.DocumentLink): Promise<URI> {
+		const resolved = link.target ? link : await provider.resolveDocumentLink(link, noopToken);
+		assert.ok(resolved?.target);
+		return URI.parse(resolved.target);
+	}
+
+	async function assertFileLinkTarget(doc: InMemoryDocument, workspace: InMemoryWorkspace, expected: URI) {
+		const provider = createLinkProvider(workspace);
+		const [link] = await provider.provideDocumentLinks(doc, noopToken);
+		const href = doc.getText(link.range);
+		const resolved = await getTargetUri(provider, link);
+		assert.strictEqual(resolved.toString(), expected.toString(), href);
+
+		const target = await provider.resolveLinkTarget(href, doc.$uri, noopToken);
+		assert.strictEqual(target?.kind, 'file', href);
+		assert.strictEqual(target.uri.toString(), expected.toString(), href);
+	}
+
 	test('Should preserve unconsumed file fragments through both resolution APIs', async () => {
 		const pdf = workspacePath('file.pdf');
-		const cases = [
-			{ href: 'file.pdf#page=3', fragment: 'page=3' },
-			{ href: 'file.pdf#page%3D3', fragment: 'page=3' },
-			{ href: 'file.pdf#nameddest=Chapter%201', fragment: 'nameddest=Chapter 1' },
-			{ href: 'file.pdf#nameddest=Chapter%25201', fragment: 'nameddest=Chapter%201' },
-			{ href: 'file.pdf', fragment: '' },
-			{ href: 'file.pdf#', fragment: '' },
-			{ href: 'missing.pdf#page=3', fragment: 'page=3' },
-			{ href: 'file.pdf#zoom=100%', fragment: 'zoom=100%' },
-		];
-		const actual = [];
-		for (const { href } of cases) {
-			const source = new InMemoryDocument(testFile, `[pdf](${href})`, -1);
-			const provider = createLinkProvider(new InMemoryWorkspace([source, pdf]));
-			const [link] = await provider.provideDocumentLinks(source, noopToken);
-			const documentLink = await provider.resolveDocumentLink(link, noopToken);
-			const linkTarget = await provider.resolveLinkTarget(href, testFile, noopToken);
-			actual.push({
-				documentLink: documentLink?.target && URI.parse(documentLink.target).fragment,
-				linkTarget: linkTarget?.uri.fragment,
-			});
+		for (const [href, fragment] of [
+			['file.pdf#page=3', 'page=3'],
+			['file.pdf#page%3D3', 'page=3'],
+			['file.pdf#nameddest=Chapter%201', 'nameddest=Chapter 1'],
+			['file.pdf#nameddest=Chapter%25201', 'nameddest=Chapter%201'],
+			['file.pdf#zoom=100%', 'zoom=100%'],
+			['file.pdf', ''],
+			['file.pdf#', ''],
+		]) {
+			const doc = new InMemoryDocument(testFile, `[pdf](${href})`);
+			await assertFileLinkTarget(doc, new InMemoryWorkspace([doc, pdf]), pdf.with({ fragment }));
 		}
-		assert.deepStrictEqual(actual, cases.map(({ fragment }) => ({ documentLink: fragment, linkTarget: fragment })));
+	});
+
+	test('Should preserve the fragment on a missing file', async () => {
+		const doc = new InMemoryDocument(testFile, '[pdf](missing.pdf#page=3)');
+		await assertFileLinkTarget(doc, new InMemoryWorkspace([doc]), workspacePath('missing.pdf').with({ fragment: 'page=3' }));
+	});
+
+	test('Should not replace the fragment identifying an embedded document', async () => {
+		const uri = testFile.with({ scheme: 'sub-doc', fragment: 'abc' });
+		const doc = new InMemoryDocument(uri, '[link](#unknown)');
+		const workspace = new class extends InMemoryWorkspace {
+			getContainingDocument(): ContainingDocumentContext {
+				return { uri: testFile, children: [{ uri }] };
+			}
+		}([doc]);
+		await assertFileLinkTarget(doc, workspace, uri);
+	});
+
+	test('Should not replace the fragment identifying a missing document', async () => {
+		const uri = testFile.with({ scheme: 'sub-doc', fragment: 'abc' });
+		const doc = new InMemoryDocument(uri, '[link](#unknown)');
+		await assertFileLinkTarget(doc, new InMemoryWorkspace([]), uri);
 	});
 
 	test('Should preserve parsed HTML fragments and reference definition targets', async () => {
@@ -918,21 +947,12 @@ suite('Link provider', () => {
 		));
 		const provider = createLinkProvider(new InMemoryWorkspace([doc, workspacePath('file.pdf')]));
 		const links = await provider.provideDocumentLinks(doc, noopToken);
-		const actual = [];
+		assert.strictEqual(links.length, 5);
+		const fragments: string[] = [];
 		for (const link of links) {
-			const resolved = link.target ? link : await provider.resolveDocumentLink(link, noopToken);
-			actual.push({
-				line: link.range.start.line,
-				fragment: resolved?.target && URI.parse(resolved.target).fragment,
-			});
+			fragments[link.range.start.line] = (await getTargetUri(provider, link)).fragment;
 		}
-		assert.deepStrictEqual(actual.sort((a, b) => a.line - b.line), [
-			{ line: 0, fragment: 'page=3' },
-			{ line: 1, fragment: 'nameddest=A&B' },
-			{ line: 2, fragment: 'page=3' },
-			{ line: 3, fragment: 'L5,8' },
-			{ line: 4, fragment: 'page=3' },
-		]);
+		assert.deepStrictEqual(fragments, ['page=3', 'nameddest=A&B', 'page=3', 'L5,8', 'page=3']);
 	});
 
 	test('Should resolve the computed fragment after source text changes', async () => {
@@ -942,8 +962,7 @@ suite('Link provider', () => {
 		const [link] = await provider.provideDocumentLinks(doc, noopToken);
 		doc.replaceContents('[pdf](file.pdf#page=4)');
 		workspace.updateDocument(doc);
-		const resolved = await provider.resolveDocumentLink(link, noopToken);
-		assert.strictEqual(resolved?.target && URI.parse(resolved.target).fragment, 'page=3');
+		assert.strictEqual((await getTargetUri(provider, link)).fragment, 'page=3');
 	});
 
 	test('Should retain resolved line ranges, headings and folder commands', async () => {
@@ -952,26 +971,20 @@ suite('Link provider', () => {
 			'[line](file.pdf#L10)',
 			'[range](file.pdf#L10%2C2-L12%2C4)',
 			'[heading](target.md#heading)',
-			'[unknown](target.md#unknown)',
+			'[unknown](target#unknown)',
 			'[folder](folder#page=3)',
 		));
-		const provider = createLinkProvider(new InMemoryWorkspace([doc, target, workspacePath('file.pdf'), workspacePath('folder/child.md')]));
+		const pdf = workspacePath('file.pdf');
+		const provider = createLinkProvider(new InMemoryWorkspace([doc, target, pdf, workspacePath('folder/child.md')]));
 		const links = await provider.provideDocumentLinks(doc, noopToken);
-		const targets = [];
-		for (const link of links) {
-			const resolved = await provider.resolveDocumentLink(link, noopToken);
-			const uri = resolved?.target ? URI.parse(resolved.target) : undefined;
-			targets.push(uri?.scheme === 'command'
-				? { command: uri.path, resource: URI.revive(JSON.parse(decodeURIComponent(uri.query))[0]).toString(true) }
-				: uri?.toString(true));
-		}
-		assert.deepStrictEqual(targets, [
-			workspacePath('file.pdf').with({ fragment: 'L10,1' }).toString(true),
-			workspacePath('file.pdf').with({ fragment: 'L10,2-L12,4' }).toString(true),
-			target.$uri.with({ fragment: 'L1,1' }).toString(true),
-			target.$uri.with({ fragment: 'unknown' }).toString(true),
-			{ command: 'revealInExplorer', resource: workspacePath('folder').toString(true) },
-		]);
+		const [line, range, heading, unknown, folder] = await Promise.all(links.map(link => getTargetUri(provider, link)));
+		assert.strictEqual(line.toString(), pdf.with({ fragment: 'L10,1' }).toString());
+		assert.strictEqual(range.toString(), pdf.with({ fragment: 'L10,2-L12,4' }).toString());
+		assert.strictEqual(heading.toString(), target.$uri.with({ fragment: 'L1,1' }).toString());
+		assert.strictEqual(unknown.toString(), target.$uri.with({ fragment: 'unknown' }).toString());
+		assert.strictEqual(folder.scheme, 'command');
+		assert.strictEqual(folder.path, 'revealInExplorer');
+		assert.strictEqual(URI.revive(JSON.parse(folder.query)[0]).toString(), workspacePath('folder').toString());
 	});
 
 	test('Should include defined reference links (#141285)', async () => {

@@ -197,10 +197,14 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 		const cts = new CancellationTokenSource();
 		this.#cache.set(uri, {
 			value: lazy(async () => {
-				const result = await this.#getValue(document, cts.token);
-				// A cancelled parse may return no links. Don't lose this file from an active workspace edit.
-				const current = this.#cache.get(uri);
-				return current && current.cts !== cts ? current.value.value : result;
+				const computation = this.#getValue(document, cts.token);
+				const latest = () => {
+					const current = this.#cache.get(uri);
+					return current && current.cts !== cts ? current.value.value : computation;
+				};
+				// Cancellation can resolve or reject. Adopt the replacement in either case,
+				// or preserve the original promise's result or error if it was not replaced.
+				return computation.then(latest, latest);
 			}),
 			cts
 		});

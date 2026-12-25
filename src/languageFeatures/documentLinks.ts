@@ -203,10 +203,8 @@ const referenceLinkPattern = new RegExp(
  */
 const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
 
-/**
- * Matches `[text]: link`
- */
-const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t \u00a0]*(?:\r?\n[\t \u00a0]*)?)([^\s<]\S*|<(?:\\[<>]|[^<>\r\n])*>)/gm;
+// Scan labels independently so a rejected destination cannot consume the next line's label.
+const definitionLabelPattern = /^([\t ]*)\[(?!\^)((?:\\\]|\\\[|[^\]\[\r\n])+)\]:/gm;
 
 function getDefinitionTitleRange(document: ITextDocument, text: string, destinationEnd: number, blockStarts: ReadonlySet<number>): lsp.Range | undefined {
 	const titlePattern = /(?:[\t ]*\r?\n[\t ]*|[\t ]+)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))(?=[\t ]*$)/msy;
@@ -431,17 +429,22 @@ export class MdLinkComputer {
 		const text = document.getText();
 		const docUri = getDocUri(document);
 		const blockStarts = new Set(tokens.map(token => token.map?.[0]).filter(line => line !== undefined));
+		const destinationPattern = /[\t \u00a0]*(?:\r?\n[\t \u00a0]*)?([^\s<]\S*|<(?:\\[<>]|[^<>\r\n])*>)/y;
 		let lastDefinitionLine = -1;
-		for (const match of text.matchAll(definitionPattern)) {
-			const offset = (match.index ?? 0);
-			const linkStart = document.positionAt(offset);
+		for (const label of text.matchAll(definitionLabelPattern)) {
+			const linkStart = document.positionAt(label.index);
 			if (linkStart.line <= lastDefinitionLine || noLinkRanges.contains(linkStart)) {
 				continue;
 			}
 
-			const pre = match[1];
-			const reference = match[2];
-			const rawLinkText = match[3].trim();
+			destinationPattern.lastIndex = label.index + label[0].length;
+			const destination = destinationPattern.exec(text);
+			if (!destination) {
+				continue;
+			}
+
+			const destinationEnd = destinationPattern.lastIndex;
+			const rawLinkText = destination[1];
 			const isAngleBracketLink = angleBracketLinkRe.test(rawLinkText);
 			const linkText = stripAngleBrackets(rawLinkText);
 
@@ -450,11 +453,10 @@ export class MdLinkComputer {
 				continue;
 			}
 
-			const hrefStart = document.positionAt(offset + pre.length + (isAngleBracketLink ? 1 : 0));
+			const hrefStart = document.positionAt(destinationEnd - rawLinkText.length + (isAngleBracketLink ? 1 : 0));
 			const hrefEnd = translatePosition(hrefStart, { characterDelta: linkText.length });
 			const hrefRange = { start: hrefStart, end: hrefEnd };
 
-			const destinationEnd = offset + match[0].length;
 			const titleRange = getDefinitionTitleRange(document, text, destinationEnd, blockStarts);
 			if (hrefEnd.line !== linkStart.line) {
 				// Don't mistake the first word of a following paragraph for a destination.
@@ -464,7 +466,8 @@ export class MdLinkComputer {
 				}
 			}
 
-			const refStart = translatePosition(linkStart, { characterDelta: pre.indexOf('[') + 1 });
+			const reference = label[2];
+			const refStart = translatePosition(linkStart, { characterDelta: label[1].length + 1 });
 			const refRange: lsp.Range = { start: refStart, end: translatePosition(refStart, { characterDelta: reference.length }) };
 			lastDefinitionLine = titleRange?.end.line ?? hrefEnd.line;
 			const linkEnd = lsp.Position.create(lastDefinitionLine, getLine(document, lastDefinitionLine).length);

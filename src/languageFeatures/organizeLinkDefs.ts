@@ -68,8 +68,10 @@ export class MdOrganizeLinkDefinitionProvider {
 			return [];
 		}
 
+		// Emit labels at the top level. Indentation on continuation lines can be
+		// significant, for example when a title contains a line starting with '#'.
 		const defBlock = kept
-			.map(({ definition }) => doc.getText(definition.source.range))
+			.map(({ definition }) => doc.getText(definition.source.range).trimStart())
 			.join('\n');
 
 		if (existingDefBlockRange) {

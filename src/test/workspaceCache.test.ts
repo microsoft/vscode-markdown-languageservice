@@ -112,6 +112,45 @@ suite('Workspace Cache', () => {
 		assert.deepStrictEqual(started, ['old', 'other', 'new']);
 	}));
 
+	test('Pending readers should use the replacement when cancellation rejects the old computation', withStore(async (store) => {
+		const old = new InMemoryDocument(workspacePath('doc.md'), 'old');
+		const workspace = store.add(new InMemoryWorkspace([old]));
+		let signalStarted!: () => void;
+		const started = new Promise<void>(resolve => { signalStarted = resolve; });
+		const cache = store.add(new MdWorkspaceInfoCache<string>(workspace, (doc, token) => {
+			if (doc !== old) {
+				return Promise.resolve(doc.getText());
+			}
+			return new Promise<string>((_, reject) => {
+				token.onCancellationRequested(() => reject(new Error('cancelled')));
+				signalStarted();
+			});
+		}));
+
+		const entries = cache.entries();
+		const values = cache.values();
+		await started;
+		const forDocs = cache.getForDocs([old]);
+		workspace.updateDocument(new InMemoryDocument(old.$uri, 'new'));
+		assert.deepStrictEqual(await Promise.all([entries, values, forDocs]), [
+			[[old.$uri, 'new']], ['new'], ['new'],
+		]);
+	}));
+
+	test('Pending readers should see a failure from the current computation', withStore(async (store) => {
+		const old = new InMemoryDocument(workspacePath('doc.md'), 'old');
+		const workspace = store.add(new InMemoryWorkspace([old]));
+		const failure = new Error('replacement failed');
+		const cache = store.add(new MdWorkspaceInfoCache<string>(workspace, doc => {
+			return Promise.reject(doc === old ? new Error('superseded') : failure);
+		}));
+
+		const pending = cache.getForDocs([old]);
+		workspace.updateDocument(new InMemoryDocument(old.$uri, 'new'));
+		await assert.rejects(pending, error => error === failure);
+		await assert.rejects(cache.values(), error => error === failure);
+	}));
+
 	test('Should cancel computation when document is deleted', withStore(async (_store) => {
 		const docUri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(docUri, 'abc');

@@ -224,6 +224,16 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should find a definition immediately after a rejected multiline candidate', async () => {
+		const links = await getLinksForText(joinLines(
+			'    [code]:',
+			'  [ref]: target.md',
+		));
+		assertLinksEqual(links, [
+			{ range: lsp.Range.create(1, 9, 1, 18), sourceText: 'target.md' },
+		]);
+	});
+
 	test('Should locate the exact destination in empty and nonbreaking-space definitions', async () => {
 		const links = await getLinksForText(joinLines(
 			'[empty]: <> "Title"',

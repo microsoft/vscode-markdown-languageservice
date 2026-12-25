@@ -79,6 +79,34 @@ suite('Organize link definitions', () => {
 		assert.strictEqual(doc.previewEdits(edits), joinLines('', 'Keep this paragraph.', '', definition));
 	}));
 
+	test('Should move definitions out of a list without turning them into code', withStore(async (store) => {
+		const guide = joinLines(
+			'[guide]:',
+			'      <my guide.md>',
+			'      "First',
+			'       # still title text',
+			'      second"',
+		);
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'1. item',
+			'',
+			'    [ref]: file.md',
+			'    ' + guide,
+			'',
+			'Outside [ref] and [guide].',
+		));
+		const result = doc.previewEdits(await getOrganizeEdits(store, doc, true));
+		assert.strictEqual(result, joinLines(
+			'1. item',
+			'', '', '',
+			'Outside [ref] and [guide].',
+			'',
+			guide,
+			'[ref]: file.md',
+		));
+		assert.deepStrictEqual(await getOrganizeEdits(store, doc.replaceContents(result), true), []);
+	}));
+
 	test('Should not remove prose or headings after an incomplete definition', withStore(async (store) => {
 		for (const following of ['Keep this paragraph.', '# "Heading"']) {
 			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[ref]:', following));

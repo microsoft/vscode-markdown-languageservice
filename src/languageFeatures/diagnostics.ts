@@ -78,6 +78,7 @@ export interface DiagnosticOptions {
 
 	/**
 	 * Globs of link destinations and reference labels (without brackets) that should not be validated.
+	 * A leading `!` is literal. Reference labels are matched case-insensitively.
 	 */
 	readonly ignoreLinks: readonly string[];
 }
@@ -261,7 +262,7 @@ export class DiagnosticComputer {
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Reference
 				&& !definitions.lookup(link.href.ref)
-				&& !this.#isIgnoredLink(options, link.href.ref, { nocase: true, nonegate: true })
+				&& !this.#isIgnoredLink(options, link.href.ref, { nocase: true })
 			) {
 				yield {
 					code: DiagnosticCode.link_noSuchReferences,
@@ -435,8 +436,8 @@ export class DiagnosticComputer {
 		return this.#workspace.hasMarkdownDocument(resolvedHrefPath) || looksLikeMarkdownUri(this.#configuration, resolvedHrefPath);
 	}
 
-	#isIgnoredLink(options: DiagnosticOptions, link: string, matchOptions?: picomatch.PicomatchOptions): boolean {
-		return options.ignoreLinks.some(glob => picomatch.isMatch(link, glob, matchOptions));
+	#isIgnoredLink(options: DiagnosticOptions, link: string, { nocase = false } = {}): boolean {
+		return options.ignoreLinks.some(glob => picomatch.isMatch(link, glob, { nocase, nonegate: true }));
 	}
 }
 

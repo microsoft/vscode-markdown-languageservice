@@ -109,6 +109,18 @@ suite('Remove link definition code action', () => {
 		));
 	}));
 
+	test('Should remove all lines of an unused definition without removing following text', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[unused]:',
+			'  file.md',
+			'  "A title"',
+			'Keep this paragraph.',
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 3 });
+		assert.strictEqual(actions.length, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), 'Keep this paragraph.');
+	}));
+
 	test('Should return action when on duplicate definition', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`text`,

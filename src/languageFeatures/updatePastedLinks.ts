@@ -2,6 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import { parse } from 'node-html-parser';
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { HrefKind, LinkDefinitionSet, MdLinkDefinition } from '../types/documentLink.js';
@@ -226,26 +227,37 @@ export class MdUpdatePastedLinksProvider {
 }
 
 function rebaseHref(rawHref: string, href: string, newPath: string): string {
-	// Keep unchanged segments in their original spelling, including Markdown escapes,
-	// HTML character references, and any query or fragment.
-	const rawPath = /^(?:&#(?:\d+|x[\da-f]+);|[^?#])*/i.exec(rawHref)![0];
-	const rawSegments = rawPath.split('/');
+	// Find the unchanged suffix before URI decoding, so it retains its original spelling.
+	const path = href.split(/[?#]/, 1)[0];
+	const segmentStarts = [0];
+	for (const separator of path.matchAll(/\/|%2f/gi)) {
+		segmentStarts.push(separator.index + separator[0].length);
+	}
 	const original = URI.parse(`vscode-resource:${href}`).path.split('/');
 	const rebased = newPath.split('/');
-	// An encoded slash can change the segment count. In that case serialize the entire path.
-	let common = 0;
-	if (rawSegments.length === original.length) {
-		while (common < original.length && original.at(-1 - common) === rebased.at(-1)) {
-			rebased.pop();
-			common++;
-		}
+	let suffixStart = path.length;
+	while (original.length && original.at(-1) === rebased.at(-1)) {
+		original.pop();
+		rebased.pop();
+		suffixStart = segmentStarts[original.length];
 	}
 
 	// The ./ prefix prevents the URI serializer treating a leading "A:" as a drive letter.
 	const uri = URI.from({ scheme: 'vscode-resource', path: './' + rebased.join('/') });
 	const prefix = uri.toString().slice('vscode-resource:./'.length);
-	const suffix = rawSegments.slice(rawSegments.length - common).join('/');
-	return prefix + (prefix && suffix ? '/' : '') + suffix + rawHref.slice(rawPath.length);
+	const rawStart = rawHref === href ? suffixStart : getRawAttributeOffset(rawHref, suffixStart);
+	return prefix + (prefix && suffixStart < path.length ? '/' : '') + rawHref.slice(rawStart);
+}
+
+function getRawAttributeOffset(rawHref: string, offset: number): number {
+	// The HTML parser decodes character references before we resolve the link.
+	for (const entity of rawHref.matchAll(/&(?:#(?:\d+|x[\da-f]+)|[a-z][a-z\d]*);?/gi)) {
+		if (entity.index >= offset) {
+			break;
+		}
+		offset += entity[0].length - parse(entity[0]).text.length;
+	}
+	return offset;
 }
 
 function computeEditLengthChange(edit: lsp.TextEdit, editedDoc: InMemoryDocument) {

@@ -72,6 +72,30 @@ suite('Organize link definitions', () => {
 		));
 	}));
 
+	test('Should move a multiline definition without replacing the following paragraph', withStore(async (store) => {
+		const definition = '[ref]:\n  file.md';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(definition, 'Keep this paragraph.'));
+		const edits = await getOrganizeEdits(store, doc);
+		assert.strictEqual(doc.previewEdits(edits), joinLines('', 'Keep this paragraph.', '', definition));
+	}));
+
+	test('Should not remove prose or headings after an incomplete definition', withStore(async (store) => {
+		for (const following of ['Keep this paragraph.', '# "Heading"']) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[ref]:', following));
+			assert.deepStrictEqual(await getOrganizeEdits(store, doc, /* removeUnused */ true), []);
+		}
+	}));
+
+	test('Should group and sort complete multiline definitions before and after prose', withStore(async (store) => {
+		const a = '[a]:\n  <a file.md>\n  "First\n  title"';
+		const b = '[b]:\n  b.md';
+		const c = '[c]: c.md\n  (Third)';
+		const d = '[d]: d.md';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(b, d, 'Keep this.', '', c, a, ''));
+		const edits = await getOrganizeEdits(store, doc);
+		assert.strictEqual(doc.previewEdits(edits), joinLines('', 'Keep this.', '', a, b, c, d, ''));
+	}));
+
 	test('Should not add extra new line if one already exists', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`x`,

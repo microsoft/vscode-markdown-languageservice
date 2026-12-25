@@ -1,9 +1,10 @@
 # Changelog
 
 ## Unreleased
-- Show reference link definitions on hover.
+- Show complete reference link definitions on hover, including multiline destinations and titles.
+- Preserve surrounding text when organizing or removing multiline link definitions.
 - Skip link detection in front matter identified by the Markdown parser.
-- Apply `ignoreLinks` patterns to missing reference labels.
+- Apply `ignoreLinks` patterns to missing reference labels and treat a leading `!` literally.
 - Preserve link targets and surrounding text when rebasing pasted Markdown and HTML links.
 - Cancel superseded workspace cache computations when a document changes.
 

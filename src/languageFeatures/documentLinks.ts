@@ -8,7 +8,7 @@ import { HTMLElement, parse } from 'node-html-parser';
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
-import { IMdParser } from '../parser.js';
+import { IMdParser, Token } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
@@ -208,6 +208,24 @@ const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
  */
 const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*(?:\r?\n[\t ]*)?)([^\s<]\S*|<(?:\\[<>]|[^<>\r\n])+>)/gm;
 
+function getDefinitionTitleRange(document: ITextDocument, text: string, destinationEnd: number, blockStarts: ReadonlySet<number>): lsp.Range | undefined {
+	const titlePattern = /(?:[\t ]*\r?\n[\t ]*|[\t ]+)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))(?=[\t ]*$)/msy;
+	titlePattern.lastIndex = destinationEnd;
+	const match = titlePattern.exec(text);
+	// A blank line or a new Markdown block interrupts a title, even if a closing quote follows.
+	if (!match || /\n[\t ]*\r?\n/.test(match[0])) {
+		return undefined;
+	}
+
+	const end = document.positionAt(titlePattern.lastIndex);
+	for (let line = document.positionAt(destinationEnd).line + 1; line <= end.line; ++line) {
+		if (blockStarts.has(line)) {
+			return undefined;
+		}
+	}
+	return lsp.Range.create(document.positionAt(titlePattern.lastIndex - match[1].length), end);
+}
+
 /**
  * The place a document link links to.
  */
@@ -244,7 +262,7 @@ export class MdLinkComputer {
 		return [
 			...inlineLinks,
 			...this.#getReferenceLinks(document, noLinkRanges.concatInline(inlineLinks.map(x => x.source.range))),
-			...this.#getLinkDefinitions(document, noLinkRanges),
+			...this.#getLinkDefinitions(document, noLinkRanges, tokens),
 			...this.#getAutoLinks(document, noLinkRanges),
 			...this.#getHtmlLinks(document, noLinkRanges),
 		];
@@ -409,13 +427,15 @@ export class MdLinkComputer {
 		}
 	}
 
-	*#getLinkDefinitions(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLinkDefinition> {
+	*#getLinkDefinitions(document: ITextDocument, noLinkRanges: NoLinkRanges, tokens: readonly Token[]): Iterable<MdLinkDefinition> {
 		const text = document.getText();
 		const docUri = getDocUri(document);
+		const blockStarts = new Set(tokens.map(token => token.map?.[0]).filter(line => line !== undefined));
+		let lastDefinitionLine = -1;
 		for (const match of text.matchAll(definitionPattern)) {
 			const offset = (match.index ?? 0);
 			const linkStart = document.positionAt(offset);
-			if (noLinkRanges.contains(linkStart)) {
+			if (linkStart.line <= lastDefinitionLine || noLinkRanges.contains(linkStart)) {
 				continue;
 			}
 
@@ -434,9 +454,20 @@ export class MdLinkComputer {
 			const hrefEnd = translatePosition(hrefStart, { characterDelta: linkText.length });
 			const hrefRange = { start: hrefStart, end: hrefEnd };
 
-			const refStart = translatePosition(linkStart, { characterDelta: 1 });
+			const destinationEnd = offset + match[0].length;
+			const titleRange = getDefinitionTitleRange(document, text, destinationEnd, blockStarts);
+			if (hrefEnd.line !== linkStart.line) {
+				// Don't mistake the first word of a following paragraph for a destination.
+				const trailingText = getLine(document, hrefEnd.line).slice(document.positionAt(destinationEnd).character);
+				if (blockStarts.has(hrefEnd.line) || (!titleRange && trailingText.trim())) {
+					continue;
+				}
+			}
+
+			const refStart = translatePosition(linkStart, { characterDelta: pre.indexOf('[') + 1 });
 			const refRange: lsp.Range = { start: refStart, end: translatePosition(refStart, { characterDelta: reference.length }) };
-			const linkEnd = lsp.Position.create(hrefEnd.line, getLine(document, hrefEnd.line).length);
+			lastDefinitionLine = titleRange?.end.line ?? hrefEnd.line;
+			const linkEnd = lsp.Position.create(lastDefinitionLine, getLine(document, lastDefinitionLine).length);
 			yield {
 				kind: MdLinkKind.Definition,
 				source: {
@@ -447,7 +478,7 @@ export class MdLinkComputer {
 					targetRange: hrefRange,
 					hrefRange,
 					...getLinkSourceFragmentInfo(document, rawLinkText, hrefStart, hrefEnd),
-					titleRange: undefined, // TODO: support title
+					titleRange,
 				},
 				ref: { text: reference, range: refRange },
 				href: target,

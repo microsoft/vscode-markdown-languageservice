@@ -726,6 +726,17 @@ suite('Smart select', () => {
 		assertNestedRangesEqual(ranges![0], [0, 5, 0, 33], [0, 0, 0, 33]);
 	});
 
+	test('Smart select of link definition with destination and title on separate lines', async () => {
+		const ranges = await getSelectionRangesForDocument(joinLines(
+			`  [a${CURSOR}]:`,
+			'  file.md',
+			'  "A',
+			`  b${CURSOR}"`,
+		));
+		assertNestedRangesEqual(ranges![0], [0, 3, 0, 14], [0, 0, 3, 14]);
+		assertNestedRangesEqual(ranges![1], [2, 2, 3, 14], [0, 0, 3, 14]);
+	});
+
 	test('Smart select of autolinks ', async () => {
 		const ranges = await getSelectionRangesForDocument(joinLines(
 			`a <http://${CURSOR}example.com> b`

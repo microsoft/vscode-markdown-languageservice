@@ -257,11 +257,20 @@ suite('Diagnostic Computer', () => {
 			'[TOC][missing]',
 			'[toc]',
 			'[see][!NOTE]',
+			'[x](missing.md)',
+			'[x](#missing)',
+			'[x](other.md#missing)',
 		));
-		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const other = new InMemoryDocument(workspacePath('other.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([doc, other]));
 
 		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { ignoreLinks: ['TOC', 'custom-*', '!NOTE'] });
-		assertDiagnosticsEqual(diagnostics, [lsp.Range.create(3, 6, 3, 13)]);
+		assertDiagnosticsEqual(orderDiagnosticsByRange(diagnostics), [
+			lsp.Range.create(3, 6, 3, 13),
+			lsp.Range.create(6, 4, 6, 14),
+			lsp.Range.create(7, 4, 7, 12),
+			lsp.Range.create(8, 12, 8, 20),
+		]);
 	}));
 
 	test('ignoreLinks should support ignoring header', withStore(async (store) => {

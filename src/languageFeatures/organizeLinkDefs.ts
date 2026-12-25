@@ -58,7 +58,7 @@ export class MdOrganizeLinkDefinitionProvider {
 			});
 
 		const defBlock = newDefs
-			.map((def => `[${def.ref.text}]: ${def.source.hrefText}`))
+			.map(def => doc.getText(def.source.range))
 			.join('\n');
 
 		if (existingDefBlockRange) {
@@ -96,14 +96,14 @@ export class MdOrganizeLinkDefinitionProvider {
 		let endDef = startDef;
 		for (; i < definitions.length - 1; ++i) {
 			const nextDef = definitions[i + 1];
-			if (nextDef.source.range.start.line === endDef.source.range.start.line + 1) {
+			if (nextDef.source.range.start.line === endDef.source.range.end.line + 1) {
 				endDef = nextDef;
 			} else {
 				break;
 			}
 		}
 
-		yield { startLine: startDef.source.range.start.line, endLine: endDef.source.range.start.line };
+		yield { startLine: startDef.source.range.start.line, endLine: endDef.source.range.end.line };
 		yield* this.#getDefinitionBlockGroups(doc, definitions.slice(i + 1));
 	}
 
@@ -113,11 +113,11 @@ export class MdOrganizeLinkDefinitionProvider {
 		const lines = textAfter.split(/\r\n|\n/g);
 		for (let i = lines.length - 1; i >= 0; --i) {
 			if (!isEmptyOrWhitespace(lines[i])) {
-				return lastDef.source.range.start.line + 1 + i;
+				return lastDef.source.range.end.line + 1 + i;
 			}
 		}
 
-		return lastDef.source.range.start.line;
+		return lastDef.source.range.end.line;
 	}
 }
 
@@ -131,16 +131,16 @@ export function getExistingDefinitionBlock(doc: ITextDocument, orderedDefinition
 	const textAfter = doc.getText(lsp.Range.create(lastDef.source.range.end.line + 1, 0, maxLspUInt, 0));
 	if (isEmptyOrWhitespace(textAfter)) {
 		let prevDef = lastDef;
-		for (let i = orderedDefinitions.length - 1; i >= 0; --i) {
+		for (let i = orderedDefinitions.length - 2; i >= 0; --i) {
 			const def = orderedDefinitions[i];
-			if (def.source.range.start.line < prevDef.source.range.start.line - 1) {
+			if (def.source.range.end.line < prevDef.source.range.start.line - 1) {
 				break;
 			}
 			prevDef = def;
 		}
 		return {
 			startLine: prevDef.source.range.start.line,
-			endLine: lastDef.source.range.start.line
+			endLine: lastDef.source.range.end.line
 		};
 	}
 

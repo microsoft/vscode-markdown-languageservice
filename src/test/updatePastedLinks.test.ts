@@ -132,15 +132,27 @@ suite('Update pasted links', () => {
 		assert.strictEqual(await applyUpdateLinksEdits(store, { copyFrom, pasteTo: sameDir }, edits, workspace), undefined);
 	}));
 
+	test('Should keep entity-encoded HTML fragments and queries when dropping the target filename', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = '<a href="target.md&#35;intro">one</a> <a href="t&#97;rget.md&quest;x=1&amp;y=2&#x23;end">two</a>';
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, '<a href="&#35;intro">one</a> <a href="&quest;x=1&amp;y=2&#x23;end">two</a>');
+	}));
+
 	test('Should rebase paths with encoded directory separators', withStore(async (store) => {
 		const copyFrom = new InMemoryDocument(workspacePath('source.md'), '');
 		const pasteTo = new InMemoryDocument(workspacePath('sub/target.md'), '');
 		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
 
 		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
-			lsp.TextEdit.insert(lsp.Position.create(0, 0), '[link](sub%2Ffile.md#section)'),
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), String.raw`[link](sub%2Ffile.md#section) [a](sub%2ffile\_name.md) [b](sub%2Fdir%2Ffile\_name.md?q#part)`),
 		], workspace);
-		assert.strictEqual(result, '[link](file.md#section)');
+		assert.strictEqual(result, String.raw`[link](file.md#section) [a](file\_name.md) [b](dir%2Ffile\_name.md?q#part)`);
 	}));
 
 	test('Should keep separate paste ranges intact when encoding HTML and Markdown links', withStore(async (store) => {

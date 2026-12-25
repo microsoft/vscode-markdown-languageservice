@@ -105,6 +105,31 @@ suite('Hover', () => {
 		assert.deepStrictEqual(hover?.contents, { kind: lsp.MarkupKind.PlainText, value: definition });
 	}));
 
+	test('Should include complete reference titles but not subsequent prose', withStore(async (store) => {
+		for (const definition of [
+			'[guide]: guide.md\n  "Next line"',
+			'[guide]: guide.md "First \\"line\\"\nsecond line"',
+			'[guide]: guide.md "First\\\nsecond"',
+			'[guide]:\r\n  <my guide.md>\r\n  \'First\r\n  second\'',
+			'[guide]: guide.md\n  (First\n  second)',
+		]) {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[guide]', '', definition, 'Keep this paragraph.'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const hover = await getHover(store, doc, { line: 0, character: 2 }, workspace);
+			assert.deepStrictEqual(hover?.contents, { kind: lsp.MarkupKind.PlainText, value: definition });
+		}
+	}));
+
+	test('Should not treat quoted prose or an interrupted title as a reference title', withStore(async (store) => {
+		const definition = '[guide]: guide.md';
+		for (const prose of ['"Quoted" text', '"Unfinished', '"First\n  \nsecond"', '"First\n# Heading\nsecond"']) {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[guide]', '', definition, prose));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const hover = await getHover(store, doc, { line: 0, character: 2 }, workspace);
+			assert.deepStrictEqual(hover?.contents, { kind: lsp.MarkupKind.PlainText, value: definition });
+		}
+	}));
+
 	test('Should return image hover on MD image path', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`![img](./cat.png)`,

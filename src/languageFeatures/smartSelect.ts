@@ -358,13 +358,15 @@ async function createLinkRange(document: ITextDocument, cursorPos: lsp.Position,
 
 	const fullLinkSelectionRange = makeSelectionRange(link.source.range, parent);
 
+	if (link.kind === MdLinkKind.Definition) {
+		const part = [link.ref.range, link.source.hrefRange, link.source.titleRange]
+			.find(range => range && rangeContains(range, cursorPos));
+		return part ? makeSelectionRange(part, fullLinkSelectionRange) : fullLinkSelectionRange;
+	}
+
 	// determine if cursor is within [text] or (url) in order to know which should be selected
 	if (rangeContains(link.source.targetRange, cursorPos)) {
 		// Inside the href
-
-		if (link.kind === MdLinkKind.Definition) {
-			return makeSelectionRange(link.source.targetRange, fullLinkSelectionRange);
-		}
 
 		// Create two ranges, one for the href content and one for the content plus brackets
 		const linkDestRanges = makeSelectionRange(
@@ -403,16 +405,6 @@ async function createLinkRange(document: ITextDocument, cursorPos: lsp.Position,
 		return linkDestRanges;
 	} else {
 		// Inside the text
-
-		if (link.kind === MdLinkKind.Definition) {
-			return makeSelectionRange(
-				lsp.Range.create(
-					translatePosition(link.source.range.start, { characterDelta: 1 }),
-					translatePosition(link.source.targetRange.start, { characterDelta: -3 }), // TODO: Compute actual offset in cases where there is extra whitespace
-				),
-				fullLinkSelectionRange);
-		}
-
 		return makeSelectionRange(
 			lsp.Range.create(
 				translatePosition(link.source.range.start, { characterDelta: 1 }),

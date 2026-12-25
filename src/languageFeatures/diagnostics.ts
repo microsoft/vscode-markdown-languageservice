@@ -196,7 +196,7 @@ export class DiagnosticComputer {
 
 		// `nonegate` disables glob negation, but not the negative extglob `!(...)`.
 		const globs = options.ignoreLinks.filter(Boolean).map(glob =>
-			glob.replace(/^!\([^)]*\)?/, group => group.replace(/[()|]/g, '\\$&')));
+			glob.replace(/^!\([^)]*\)?/, group => group.replace(/[\\()|]/g, '\\$&')));
 		const ignorePath = picomatch(globs, { nonegate: true });
 		const ignoreLabel = picomatch(globs, { nonegate: true, nocase: true });
 		const diagnostics = (await Promise.all([

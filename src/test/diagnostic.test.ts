@@ -284,9 +284,14 @@ suite('Diagnostic Computer', () => {
 	}));
 
 	test('ignoreLinks should treat a leading negative extglob as literal text', withStore(async (store) => {
-		const doc = new InMemoryDocument(workspacePath('doc.md'), '[see][!(note)] [see][!NOTE] [missing] [x](other.md) [x](#missing) [y](!(docs)/a.png)');
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[see][!(note)] [see][!NOTE] [missing] [x](other.md) [x](#missing)',
+			String.raw`[see][!(note\|draft)] [y](!(docs)/a.png)`,
+		));
 		const workspace = store.add(new InMemoryWorkspace([doc]));
-		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { ignoreLinks: ['', '!(NOTE)', '!(docs)/*.+(jpg|png)'] });
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, {
+			ignoreLinks: ['', '!(NOTE)', String.raw`!(NOTE\|DRAFT)`, '!(docs)/*.+(jpg|png)'],
+		});
 		assert.deepStrictEqual(orderDiagnosticsByRange(diagnostics).map(d => doc.getText(d.range)), ['!NOTE', 'missing', 'other.md', '#missing']);
 	}));
 

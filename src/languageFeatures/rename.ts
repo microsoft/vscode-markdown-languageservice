@@ -327,11 +327,7 @@ export class MdRenameProvider {
 
 		for (const ref of allRefsInfo.references) {
 			if (ref.kind === MdReferenceKind.Link) {
-				if (ref.link.kind === MdLinkKind.Definition) {
-					builder.replace(ref.link.source.resource, ref.link.ref.range, newName);
-				} else {
-					builder.replace(ref.link.source.resource, ref.link.source.hrefFragmentRange ?? ref.location.range, newName);
-				}
+				builder.replace(ref.link.source.resource, ref.location.range, newName);
 			}
 		}
 

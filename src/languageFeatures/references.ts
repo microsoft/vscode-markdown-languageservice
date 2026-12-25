@@ -7,7 +7,7 @@ import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { MdTableOfContentsProvider, TocHeaderEntry, TocHtmlIdEntry } from '../tableOfContents.js';
-import { HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { getReferenceLabelMatches, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { areRangesEqual, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { Disposable } from '../util/dispose.js';
@@ -328,26 +328,14 @@ export class MdReferencesProvider extends Disposable {
 	}
 
 	*#getReferencesToLinkReference(allLinks: Iterable<MdLink>, refToFind: string, from: { resource: URI; range: lsp.Range }): Iterable<MdReference> {
-		for (const link of allLinks) {
-			let ref: string;
-			if (link.kind === MdLinkKind.Definition) {
-				ref = link.ref.text;
-			} else if (link.href.kind === HrefKind.Reference) {
-				ref = link.href.ref;
-			} else {
-				continue;
-			}
-
-			if (ref === refToFind && link.source.resource.fsPath === from.resource.fsPath) {
-				const isTriggerLocation = from.resource.fsPath === link.source.resource.fsPath && (
-					(link.href.kind === HrefKind.Reference && areRangesEqual(from.range, link.source.hrefRange)) || (link.kind === MdLinkKind.Definition && areRangesEqual(from.range, link.ref.range)));
-
+		for (const { link, range } of getReferenceLabelMatches(allLinks, refToFind)) {
+			if (link.source.resource.fsPath === from.resource.fsPath) {
 				yield {
 					kind: MdReferenceKind.Link,
-					isTriggerLocation,
+					isTriggerLocation: areRangesEqual(from.range, range),
 					isDefinition: link.kind === MdLinkKind.Definition,
 					link,
-					location: { uri: from.resource.toString(), range: link.source.hrefPathRange },
+					location: { uri: from.resource.toString(), range },
 				};
 			}
 		}

@@ -6,7 +6,7 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
-import { HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { getReferenceLabelMatches, HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { modifyRange, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { isSameResource, looksLikePathToResource } from '../util/path.js';
@@ -146,18 +146,11 @@ export class MdDocumentHighlightProvider {
 	}
 
 	*#getHighlightsForReference(ref: string, links: readonly MdLink[]): Iterable<lsp.DocumentHighlight> {
-		for (const link of links) {
-			if (link.kind === MdLinkKind.Definition && link.ref.text === ref) {
-				yield {
-					range: link.ref.range,
-					kind: lsp.DocumentHighlightKind.Write,
-				};
-			} else if (link.href.kind === HrefKind.Reference && link.href.ref === ref) {
-				yield {
-					range: link.source.hrefRange,
-					kind: lsp.DocumentHighlightKind.Read,
-				};
-			}
+		for (const { link, range } of getReferenceLabelMatches(links, ref)) {
+			yield {
+				range,
+				kind: link.kind === MdLinkKind.Definition ? lsp.DocumentHighlightKind.Write : lsp.DocumentHighlightKind.Read,
+			};
 		}
 	}
 }

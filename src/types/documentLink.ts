@@ -160,35 +160,39 @@ export class LinkDefinitionSet implements Iterable<MdLinkDefinition> {
 	}
 }
 
-/**
- * A store of link reference names.
- *
- * Correctly normalizes reference names.
- */
+function normalizeRefName(ref: string): string {
+	return ref.normalize().trim().toLowerCase();
+}
+
+export function* getReferenceLabelMatches(links: Iterable<MdLink>, ref: string): Iterable<{ link: MdLink; range: lsp.Range }> {
+	const key = normalizeRefName(ref);
+	for (const link of links) {
+		if (link.kind === MdLinkKind.Definition) {
+			if (normalizeRefName(link.ref.text) === key) {
+				yield { link, range: link.ref.range };
+			}
+		} else if (link.href.kind === HrefKind.Reference && normalizeRefName(link.href.ref) === key) {
+			yield { link, range: link.source.hrefRange };
+		}
+	}
+}
+
 export class ReferenceLinkMap<T> {
 	readonly #map = new Map</* normalized ref */ string, T>();
 
 	public set(ref: string, link: T) {
-		this.#map.set(this.#normalizeRefName(ref), link);
+		this.#map.set(normalizeRefName(ref), link);
 	}
 
 	public lookup(ref: string): T | undefined {
-		return this.#map.get(this.#normalizeRefName(ref));
+		return this.#map.get(normalizeRefName(ref));
 	}
 
 	public has(ref: string): boolean {
-		return this.#map.has(this.#normalizeRefName(ref));
+		return this.#map.has(normalizeRefName(ref));
 	}
 
 	public [Symbol.iterator](): Iterator<T> {
 		return this.#map.values();
-	}
-
-	/**
-	 * Normalizes a link reference. Link references are case-insensitive, so this lowercases the reference so you can
-	 * correctly compare two normalized references.
-	 */
-	#normalizeRefName(ref: string): string {
-		return ref.normalize().trim().toLowerCase();
 	}
 }

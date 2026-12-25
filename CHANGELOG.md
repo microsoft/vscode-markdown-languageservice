@@ -5,6 +5,7 @@
 - Avoid duplicate links and overlapping edits inside Markdown destinations, titles and reference definitions.
 - Use the actual quoted HTML attribute for links, smart selection, renames and file moves, preserving encoded fragments.
 - Show complete reference link definitions on hover, including multiline destinations and titles.
+- Match reference labels consistently across navigation, highlights and rename when case or surrounding whitespace differs.
 - Preserve link destinations, titles, and duplicate order when organizing definitions. Match used labels by the same rules as reference navigation.
 - Avoid stack overflows when organizing thousands of scattered link definitions.
 - Preserve rendered links, headings, tables and list markers when organizing or removing definitions.

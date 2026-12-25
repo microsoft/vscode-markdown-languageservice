@@ -438,6 +438,28 @@ suite('Rename', () => {
 			});
 		}));
 
+		test('Rename should match reference labels like definition lookup and preserve their edit ranges', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'[text][ref ] [ REF ][] ![alt][Ref] [other]',
+				'',
+				'[ref ]: file.md',
+				'[other]: file.md',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			for (const position of [{ line: 0, character: 8 }, { line: 2, character: 2 }]) {
+				const edit = await getRenameEdits(store, doc, position, 'new', workspace);
+				const change = edit?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), joinLines(
+					'[text][new ] [ new ][] ![alt][new] [other]',
+					'',
+					'[new]: file.md',
+					'[other]: file.md',
+				));
+			}
+		}));
+
 		test('Rename on definition entry should rename header and references', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(

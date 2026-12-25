@@ -157,6 +157,20 @@ suite('Table of contents', () => {
 			['foo', 'foo-1', 'foo-1-1', 'foo-2', 'foo-3']);
 	});
 
+	test('Repeated headers should skip a suffix claimed by an earlier header and continue numbering', async () => {
+		const doc = new InMemoryDocument(testFileName, joinLines(
+			`# a-1`,
+			`# a`,
+			`# a`,
+			`# a`,
+		));
+		const provider = await createToc(doc);
+
+		assert.deepStrictEqual(
+			provider.entries.map(entry => entry.slug.value),
+			['a-1', 'a', 'a-2', 'a-3']);
+	});
+
 	test('Should preserve underscores in headers', async () => {
 		const doc = new InMemoryDocument(testFileName, joinLines(
 			`# A_B c`,

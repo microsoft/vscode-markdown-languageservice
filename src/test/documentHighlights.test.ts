@@ -47,6 +47,7 @@ suite('Document highlights', () => {
 			`text [link](doc.md#a-B-c "title")`,
 			``,
 			`[ref]: #a-B-c "title"`,
+			`<a href="&#35;a-b-c">read</a>`,
 		));
 		const workspace = store.add(new InMemoryWorkspace([doc]));
 
@@ -57,6 +58,7 @@ suite('Document highlights', () => {
 			{ range: lsp.Range.create(3, 12, 3, 18) },
 			{ range: lsp.Range.create(4, 18, 4, 24) },
 			{ range: lsp.Range.create(6, 7, 6, 13) },
+			{ range: lsp.Range.create(7, 9, 7, 19) },
 		);
 	}));
 

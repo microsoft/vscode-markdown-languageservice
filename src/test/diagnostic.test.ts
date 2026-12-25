@@ -155,6 +155,16 @@ suite('Diagnostic Computer', () => {
 		assertDiagnosticsEqual(diagnostics, []);
 	}));
 
+	test('Should validate relative files but not external scheme destinations', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[repo](git+ssh://example.org/a) [a](web.v1://example.org/b) [b](web2://example.org/c) [c](x://example.org/d)',
+			'[missing](./git+ssh:notes.md)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace);
+		assert.deepStrictEqual(diagnostics.map(d => doc.getText(d.range)), ['./git+ssh:notes.md']);
+	}));
+
 	test('Should not generate diagnostics for email autolink', withStore(async (store) => {
 		const doc1 = new InMemoryDocument(workspacePath('doc1.md'), joinLines(
 			`a <user@example.com> c`,

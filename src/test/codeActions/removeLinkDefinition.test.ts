@@ -33,6 +33,21 @@ async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: ls
 
 
 suite('Remove link definition code action', () => {
+	test('Should not offer to delete a definition-like paragraph continuation', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('Text', '[Guide]: /home', '', 'After'));
+		const actions = await getActions(store, doc, { line: 1, character: 3 });
+		assert.strictEqual(actions.length, 0);
+	}));
+
+	test('Should remove a quoted definition including the title but not the next line', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'> [doc]: <git+ssh:repo>', '>"See <web:other>"', '> following text',
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 4 });
+		assert.strictEqual(actions.length, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), '> following text');
+	}));
+
 	test('Should not return code action when not on link', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`test`

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Recognize external URI schemes with digits, `+`, `.` and `-` without treating Windows drive paths as external links.
+- Avoid duplicate links and overlapping edits inside Markdown destinations, titles and reference definitions.
+- Use the actual quoted HTML attribute for links, renames and file moves, preserving encoded fragments.
 - Show complete reference link definitions on hover, including multiline destinations and titles.
 - Preserve link destinations, titles, and duplicate order when organizing definitions. Match used labels by the same rules as reference navigation.
 - Preserve surrounding text when removing multiline link definitions.

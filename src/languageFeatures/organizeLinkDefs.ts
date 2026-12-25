@@ -24,10 +24,17 @@ export class MdOrganizeLinkDefinitionProvider {
 			return [];
 		}
 
-		const definitions: MdLinkDefinition[] = [];
+		let definitions: MdLinkDefinition[] = [];
+		const fixed = new Set<MdLinkDefinition>();
 		const used = options.removeUnused ? new Set<MdLinkDefinition>() : undefined;
 		for (const link of links) {
 			if (link.kind === MdLinkKind.Definition) {
+				// Keep the entire group in place: moving just the first definition
+				// past a quoted duplicate would change which destination wins.
+				if (link.hasContainerMarker || (options.removeUnused && link.isInParagraph)) {
+					fixed.add(byLabel.lookup(link.ref.text)!);
+					continue;
+				}
 				definitions.push(link);
 			} else if (used && link.href.kind === HrefKind.Reference) {
 				const target = byLabel.lookup(link.href.ref);
@@ -35,6 +42,9 @@ export class MdOrganizeLinkDefinitionProvider {
 					used.add(target);
 				}
 			}
+		}
+		if (fixed.size) {
+			definitions = definitions.filter(def => !fixed.has(byLabel.lookup(def.ref.text)!));
 		}
 		if (!definitions.length) {
 			return [];

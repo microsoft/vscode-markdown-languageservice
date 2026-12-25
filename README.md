@@ -16,6 +16,8 @@ Currently supported language features:
 	- Links to headers within the current file: `[text](#header)`
 	- Absolute and relative links to files: `[text](path/to/file.md)`
 	- Reference links: `[text][link-name]`
+	- External URIs and autolinks: `[repo](git+ssh://example.org/repo)` and `<web.v1:page>`
+	- Quoted HTML link attributes, such as `<img src="image.png">`
 
 - Document symbols
 
@@ -69,7 +71,7 @@ Currently supported language features:
 
 -  Code actions
 
-	- Extract all occurrences of a link in a file to a link definition at the bottom of the file.
+	- Extract matching Markdown links and autolinks to a link definition at the bottom of the file, leaving HTML attributes intact.
 	- Quick fixes for removing duplicated or unused link definitions.
 
 - Diagnostics (error reporting)

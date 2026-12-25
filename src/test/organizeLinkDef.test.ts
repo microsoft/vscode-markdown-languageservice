@@ -114,6 +114,22 @@ suite('Organize link definitions', () => {
 		}
 	}));
 
+	test('Cleanup should preserve visible paragraph text and container markers', withStore(async (store) => {
+		const text = joinLines('Text', '[Guide]: /home', '', '> [quote]: <web:doc>', '> following text', '', '- [item]: <web:item>', '', 'After');
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		assert.deepStrictEqual(await getOrganizeEdits(store, doc, true), []);
+	}));
+
+	test('Should not move the winning definition past a quoted duplicate', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[x]: first', '', '> [X]: second', '', '[b]: last', '', '[x] [b]',
+		));
+		const edits = await getOrganizeEdits(store, doc, true);
+		assert.strictEqual(doc.previewEdits(edits), joinLines(
+			'[x]: first', '', '> [X]: second', '', '', '', '[x] [b]', '', '[b]: last',
+		));
+	}));
+
 	test('Should group and sort complete multiline definitions before and after prose', withStore(async (store) => {
 		const a = '[a]:\n  <a file.md>\n  "First\n  title"';
 		const b = '[b]:\n  b.md';

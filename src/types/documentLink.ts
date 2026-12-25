@@ -50,7 +50,7 @@ export interface MdLinkSource {
 	readonly targetRange: lsp.Range;
 
 	/**
-	 * The original text of the link destination in code.
+	 * The link destination, with character references decoded for HTML attributes.
 	 *
 	 * For `[boris](/cat.md#siberian "title")` this would be `/cat.md#siberian`
 	 *
@@ -64,6 +64,12 @@ export interface MdLinkSource {
 	 */
 	readonly hrefPathText: string;
 
+	/** The source range of the path, excluding the fragment separator. */
+	readonly hrefPathRange: lsp.Range;
+
+	/** HTML attributes may spell '#' as a character reference. */
+	readonly htmlAttribute?: { readonly fragmentSeparator: string };
+
 	/**
 	 * The range of the path in this link.
 	 *
@@ -76,7 +82,7 @@ export interface MdLinkSource {
 	/**
 	 * The range of the fragment within the path.
 	 *
-	 * For `[boris](/cat.md#siberian "title")` this would be the range of `#siberian`
+	 * For `[boris](/cat.md#siberian "title")` this would be the range of `siberian`
 	 */
 	readonly hrefFragmentRange: lsp.Range | undefined;
 
@@ -109,6 +115,9 @@ export interface MdInlineLink<HrefType = LinkHref> {
 
 export interface MdLinkDefinition {
 	readonly kind: MdLinkKind.Definition;
+	/** Loose definitions remain navigable, but cleanup must not delete rendered paragraph text. */
+	readonly isInParagraph: boolean;
+	readonly hasContainerMarker: boolean;
 	readonly source: MdLinkSource;
 	readonly ref: {
 		readonly range: lsp.Range;

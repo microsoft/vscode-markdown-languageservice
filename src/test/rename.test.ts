@@ -97,6 +97,26 @@ suite('Rename', () => {
 
 	suite('Header rename', () => {
 
+		test('Should preserve encoded path and fragment boundaries when renaming a heading', withStore(async (store) => {
+			const target = new InMemoryDocument(workspacePath('R&D.md'), '# Intro');
+			const doc = new InMemoryDocument(workspacePath('index.md'), joinLines(
+				`<a href="R&amp;D.md&#x23intro">link</a>`,
+				`<a href='R&#38;D.md&#35;intro'>link</a>`,
+				`<a href="R&amp;D.md&num;intro">link</a>`,
+				'', '[ref]: <R&D.md#intro>',
+			));
+			const workspace = store.add(new InMemoryWorkspace([target, doc]));
+			const edit = await getRenameEdits(store, target, { line: 0, character: 3 }, 'Apple', workspace);
+			const changes = edit?.documentChanges?.find(change => lsp.TextDocumentEdit.is(change) && change.textDocument.uri === doc.uri);
+			assert.ok(lsp.TextDocumentEdit.is(changes));
+			assert.strictEqual(doc.previewEdits(changes.edits), joinLines(
+				`<a href="R&amp;D.md&#x23;apple">link</a>`,
+				`<a href='R&#38;D.md&#35;apple'>link</a>`,
+				`<a href="R&amp;D.md&num;apple">link</a>`,
+				'', '[ref]: <R&D.md#apple>',
+			));
+		}));
+
 		test('Rename on header should not include leading #', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(
@@ -361,6 +381,23 @@ suite('Rename', () => {
 	});
 
 	suite('Reference rename', () => {
+		test('Should rename each URI once, escaping only the HTML attribute', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'[x](<web-demo:a&b>)', '', '[ref]: <web-demo:a&b>', '', '<web-demo:a&b>',
+				'<a href="web-demo:a&amp;b">open</a>',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = { line: 5, character: 12 };
+			assert.strictEqual((await prepareRename(store, doc, position, workspace))?.placeholder, 'web-demo:a&b');
+			const edit = await getRenameEdits(store, doc, position, 'web-demo:c&d', workspace);
+			const change = edit?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines(
+				'[x](<web-demo:c&d>)', '', '[ref]: <web-demo:c&d>', '', '<web-demo:c&d>',
+				'<a href="web-demo:c&amp;d">open</a>',
+			));
+		}));
+
 		test('Rename on reference should rename references and definition', withStore(async (store) => {
 			const uri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(uri, joinLines(

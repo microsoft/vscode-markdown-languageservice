@@ -28,7 +28,9 @@ export class MdRemoveLinkDefinitionCodeActionProvider {
 		for (const diag of context.diagnostics) {
 			if (diag.code === DiagnosticCode.link_unusedDefinition && diag.data && rangeIntersects(diag.range, range)) {
 				const link = diag.data as MdLinkDefinition;
-				yield this.#getRemoveDefinitionAction(doc, link, MdRemoveLinkDefinitionCodeActionProvider.#removeUnusedDefTitle);
+				if (!link.isInParagraph) {
+					yield this.#getRemoveDefinitionAction(doc, link, MdRemoveLinkDefinitionCodeActionProvider.#removeUnusedDefTitle);
+				}
 				unusedDiagnosticLines.add(link.source.range.start.line);
 			}
 		}
@@ -36,7 +38,7 @@ export class MdRemoveLinkDefinitionCodeActionProvider {
 		for (const diag of context.diagnostics) {
 			if (diag.code === DiagnosticCode.link_duplicateDefinition && diag.data && rangeIntersects(diag.range, range)) {
 				const link = diag.data as MdLinkDefinition;
-				if (!unusedDiagnosticLines.has(link.source.range.start.line)) {
+				if (!link.isInParagraph && !unusedDiagnosticLines.has(link.source.range.start.line)) {
 					yield this.#getRemoveDefinitionAction(doc, link, MdRemoveLinkDefinitionCodeActionProvider.#removeDuplicateDefTitle);
 				}
 			}

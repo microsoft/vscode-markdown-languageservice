@@ -119,6 +119,17 @@ suite('Update pasted links', () => {
 		assert.strictEqual(result, String.raw`[a](new%20dir/file\_name.md) [b](new%20dir/x\(1\).png) [c](<new%20dir/a\<b\>.png>) [d](new%20dir/a&amp;b.md)`);
 	}));
 
+	test('Should only rebase the real HTML attribute and retain encoded quotes', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = `<img data-src="preview.png" src = 'writer%27s/image.png'>`;
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, `<img data-src="preview.png" src = 'sub/writer%27s/image.png'>`);
+	}));
+
 	test('Should not treat numeric HTML character references as fragments', withStore(async (store) => {
 		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), '');
 		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');

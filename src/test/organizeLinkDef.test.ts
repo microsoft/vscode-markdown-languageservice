@@ -67,7 +67,27 @@ suite('Organize link definitions', () => {
 			const organizedDoc = new InMemoryDocument(workspacePath('test.md'), newContent);
 			assert.deepStrictEqual(await getOrganizeEdits(store, organizedDoc), []);
 		}));
+
+		test(`Should not detach a title on the next line ${title}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+				`[b] [a]`,
+				``,
+				`[b]: b.md`,
+				`  ${title}`,
+				`[a]: a.md`,
+			));
+
+			assert.deepStrictEqual(await getOrganizeEdits(store, doc, /* removeUnused */ true), []);
+		}));
 	}
+
+	test('Should still move a definition followed by quoted prose', withStore(async (store) => {
+		const prose = `"Quoted text" followed by more words.`;
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`[b]: b.md`, prose));
+
+		const edits = await getOrganizeEdits(store, doc);
+		assert.strictEqual(doc.previewEdits(edits), joinLines(``, prose, ``, `[b]: b.md`));
+	}));
 
 	test('Should preserve angle brackets without a title', withStore(async (store) => {
 		const first = `[a]: <file name.md>`;

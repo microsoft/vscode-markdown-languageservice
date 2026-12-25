@@ -60,6 +60,10 @@ export class MdOrganizeLinkDefinitionProvider {
 			if (!target || !target.startsWith(href) || (title && !inlineTitlePattern.test(title))) {
 				return [];
 			}
+			const nextLine = def.source.range.end.line + 1;
+			if (!title && nextLine < doc.lineCount && inlineTitlePattern.test(getLine(doc, nextLine).trim())) {
+				return [];
+			}
 
 			if (!options.removeUnused || links.links.some(link => {
 				return link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference && link.href.ref === def.ref.text;

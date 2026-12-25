@@ -881,6 +881,112 @@ suite('Link provider', () => {
 		}
 	}
 
+	async function getTargetUri(provider: MdLinkProvider, link: lsp.DocumentLink): Promise<URI> {
+		const resolved = link.target ? link : await provider.resolveDocumentLink(link, noopToken);
+		assert.ok(resolved?.target);
+		return URI.parse(resolved.target);
+	}
+
+	async function assertFileLinkTarget(doc: InMemoryDocument, workspace: InMemoryWorkspace, expected: URI) {
+		const provider = createLinkProvider(workspace);
+		const [link] = await provider.provideDocumentLinks(doc, noopToken);
+		const href = doc.getText(link.range);
+		const resolved = await getTargetUri(provider, link);
+		assert.strictEqual(resolved.toString(), expected.toString(), href);
+
+		const target = await provider.resolveLinkTarget(href, doc.$uri, noopToken);
+		assert.strictEqual(target?.kind, 'file', href);
+		assert.strictEqual(target.uri.toString(), expected.toString(), href);
+	}
+
+	test('Should preserve unconsumed file fragments through both resolution APIs', async () => {
+		const pdf = workspacePath('file.pdf');
+		for (const [href, fragment] of [
+			['file.pdf#page=3', 'page=3'],
+			['file.pdf#page%3D3', 'page=3'],
+			['file.pdf#nameddest=Chapter%201', 'nameddest=Chapter 1'],
+			['file.pdf#nameddest=Chapter%25201', 'nameddest=Chapter%201'],
+			['file.pdf#zoom=100%', 'zoom=100%'],
+			['file.pdf', ''],
+			['file.pdf#', ''],
+		]) {
+			const doc = new InMemoryDocument(testFile, `[pdf](${href})`);
+			await assertFileLinkTarget(doc, new InMemoryWorkspace([doc, pdf]), pdf.with({ fragment }));
+		}
+	});
+
+	test('Should preserve the fragment on a missing file', async () => {
+		const doc = new InMemoryDocument(testFile, '[pdf](missing.pdf#page=3)');
+		await assertFileLinkTarget(doc, new InMemoryWorkspace([doc]), workspacePath('missing.pdf').with({ fragment: 'page=3' }));
+	});
+
+	test('Should not replace the fragment identifying an embedded document', async () => {
+		const uri = testFile.with({ scheme: 'sub-doc', fragment: 'abc' });
+		const doc = new InMemoryDocument(uri, '[link](#unknown)');
+		const workspace = new class extends InMemoryWorkspace {
+			getContainingDocument(): ContainingDocumentContext {
+				return { uri: testFile, children: [{ uri }] };
+			}
+		}([doc]);
+		await assertFileLinkTarget(doc, workspace, uri);
+	});
+
+	test('Should not replace the fragment identifying a missing document', async () => {
+		const uri = testFile.with({ scheme: 'sub-doc', fragment: 'abc' });
+		const doc = new InMemoryDocument(uri, '[link](#unknown)');
+		await assertFileLinkTarget(doc, new InMemoryWorkspace([]), uri);
+	});
+
+	test('Should preserve parsed HTML fragments and reference definition targets', async () => {
+		const doc = new InMemoryDocument(testFile, joinLines(
+			'<a href="file.pdf&#35;page=3">pdf</a>',
+			'<a href="file.pdf#nameddest=A&amp;B">pdf</a>',
+			'[pdf](<file.pdf#page=3>)',
+			'[pdf][ref]',
+			'[ref]: file.pdf#page=3',
+		));
+		const provider = createLinkProvider(new InMemoryWorkspace([doc, workspacePath('file.pdf')]));
+		const links = await provider.provideDocumentLinks(doc, noopToken);
+		assert.strictEqual(links.length, 5);
+		const fragments: string[] = [];
+		for (const link of links) {
+			fragments[link.range.start.line] = (await getTargetUri(provider, link)).fragment;
+		}
+		assert.deepStrictEqual(fragments, ['page=3', 'nameddest=A&B', 'page=3', 'L5,8', 'page=3']);
+	});
+
+	test('Should resolve the computed fragment after source text changes', async () => {
+		const doc = new InMemoryDocument(testFile, '[pdf](file.pdf#page=3)');
+		const workspace = new InMemoryWorkspace([doc, workspacePath('file.pdf')]);
+		const provider = createLinkProvider(workspace);
+		const [link] = await provider.provideDocumentLinks(doc, noopToken);
+		doc.replaceContents('[pdf](file.pdf#page=4)');
+		workspace.updateDocument(doc);
+		assert.strictEqual((await getTargetUri(provider, link)).fragment, 'page=3');
+	});
+
+	test('Should retain resolved line ranges, headings and folder commands', async () => {
+		const target = new InMemoryDocument(workspacePath('target.md'), '# Heading');
+		const doc = new InMemoryDocument(testFile, joinLines(
+			'[line](file.pdf#L10)',
+			'[range](file.pdf#L10%2C2-L12%2C4)',
+			'[heading](target.md#heading)',
+			'[unknown](target#unknown)',
+			'[folder](folder#page=3)',
+		));
+		const pdf = workspacePath('file.pdf');
+		const provider = createLinkProvider(new InMemoryWorkspace([doc, target, pdf, workspacePath('folder/child.md')]));
+		const links = await provider.provideDocumentLinks(doc, noopToken);
+		const [line, range, heading, unknown, folder] = await Promise.all(links.map(link => getTargetUri(provider, link)));
+		assert.strictEqual(line.toString(), pdf.with({ fragment: 'L10,1' }).toString());
+		assert.strictEqual(range.toString(), pdf.with({ fragment: 'L10,2-L12,4' }).toString());
+		assert.strictEqual(heading.toString(), target.$uri.with({ fragment: 'L1,1' }).toString());
+		assert.strictEqual(unknown.toString(), target.$uri.with({ fragment: 'unknown' }).toString());
+		assert.strictEqual(folder.scheme, 'command');
+		assert.strictEqual(folder.path, 'revealInExplorer');
+		assert.strictEqual(URI.revive(JSON.parse(folder.query)[0]).toString(), workspacePath('folder').toString());
+	});
+
 	test('Should include defined reference links (#141285)', async () => {
 		const links = await getLinksForFile(joinLines(
 			'[ref]',

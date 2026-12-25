@@ -11,7 +11,7 @@ import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
-import { comparePosition, translatePosition } from '../types/position.js';
+import { arePositionsEqual, comparePosition, translatePosition } from '../types/position.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
@@ -738,6 +738,12 @@ export class MdLinkProvider extends Disposable {
 	}
 
 	#toValidDocumentLink(link: MdLink, definitionSet: LinkDefinitionSet): lsp.DocumentLink | undefined {
+		// Keep empty destinations like <> in the definition set, but VS Code rejects empty document link ranges.
+		const { start, end } = link.source.hrefRange;
+		if (arePositionsEqual(start, end)) {
+			return undefined;
+		}
+
 		switch (link.href.kind) {
 			case HrefKind.External: {
 				return {

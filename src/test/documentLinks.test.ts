@@ -1014,6 +1014,16 @@ suite('Link provider', () => {
 		assertLinksEqual(links, []);
 	});
 
+	test('Should keep other links and reference navigation when a definition has an empty destination', async () => {
+		const links = await getLinksForFile(joinLines(
+			'[read](doc.md) [ref]',
+			'',
+			'[ref]:<>',
+		));
+		assertLinksEqual(links, [lsp.Range.create(0, 7, 0, 13), lsp.Range.create(0, 16, 0, 19)]);
+		assert.strictEqual(links[1].target, testFile.with({ fragment: 'L3,8' }).toString(true));
+	});
+
 	test('Should navigate to a definition destination on the next line', async () => {
 		const href = 'https://example.com/page.md';
 		for (const newline of ['\n', '\r\n']) {

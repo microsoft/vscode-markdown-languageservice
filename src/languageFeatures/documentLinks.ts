@@ -204,19 +204,27 @@ const referenceLinkPattern = new RegExp(
  */
 const autoLinkPattern = /(?<!\\)\<([a-z][a-z0-9+.-]{1,31}:[^\>\s]+)\>/gi;
 
-// A destination or title can continue on a non-blank line in the same blockquote.
-const definitionBreak = r`\r?\n\k<quote>(?![\t ]*$)`;
-const definitionPattern = new RegExp(
-	r`^(?<prefix>[\t ]*(?<quote>(?:>[\t ]*)*)(?<list>(?:[-+*]|\d{1,9}[.)])[\t ]+)?` +
-	r`\[(?!\^)(?<label>(?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:[\t \u00a0]*(?:${definitionBreak}[\t \u00a0]*)?)` +
-	r`(?<destination>[^<\s]\S*|<(?:\\[^\r\n]|[^<>\\\r\n])*>)` +
-	// Only a separated title and trailing whitespace may follow the destination.
-	r`(?:(?:[\t ]+|[\t ]*${definitionBreak}[\t ]*)(?<title>` +
-	/**/r`"(?:\\[^\r\n]|[^"\\\r\n]|${definitionBreak})*"|` +
-	/**/r`'(?:\\[^\r\n]|[^'\\\r\n]|${definitionBreak})*'|` +
-	/**/r`\((?:\\[^\r\n]|[^()\\\r\n]|${definitionBreak})*\)` +
-	r`))?[\t ]*$`,
+const definitionPrefixPattern = new RegExp(
+	r`^[\t ]*(?<quote>(?:>[\t ]*)*)(?<list>(?:[-+*]|\d{1,9}[.)])[\t ]+)?` +
+	r`\[(?!\^)(?<label>(?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:[\t \u00a0]*`,
 	'gm');
+
+const definitionTargetPattern = createDefinitionTargetPattern(0);
+
+function createDefinitionTargetPattern(quoteDepth: number): RegExp {
+	// Continuations must be non-blank and at the same quote depth, but marker spacing may vary.
+	const lineBreak = r`\r?\n(?:[\t ]*>){${quoteDepth}}(?![\t ]*(?:>|$))`;
+	return new RegExp(
+		r`(?<leading>${lineBreak}[\t \u00a0]*)?` +
+		r`(?<destination>[^<\s]\S*|<(?:\\[^\r\n]|[^<>\\\r\n])*>)` +
+		// Only a separated title and trailing whitespace may follow the destination.
+		r`(?:(?:[\t ]+|[\t ]*${lineBreak}[\t ]*)(?<title>` +
+		/**/r`"(?:\\[^\r\n]|[^"\\\r\n]|${lineBreak})*"|` +
+		/**/r`'(?:\\[^\r\n]|[^'\\\r\n]|${lineBreak})*'|` +
+		/**/r`\((?:\\[^\r\n]|[^()\\\r\n]|${lineBreak})*\)` +
+		r`))?[\t ]*$`,
+		'my');
+}
 
 /**
  * The place a document link links to.
@@ -424,17 +432,28 @@ export class MdLinkComputer {
 	*#getLinkDefinitions(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLinkDefinition> {
 		const text = document.getText();
 		const docUri = getDocUri(document);
-		for (const match of text.matchAll(definitionPattern)) {
-			if (!match.groups) {
+		const targetsByQuoteDepth = [definitionTargetPattern];
+		let definitionEnd = 0;
+		for (const prefix of text.matchAll(definitionPrefixPattern)) {
+			if (!prefix.groups || prefix.index < definitionEnd) {
 				continue;
 			}
 
-			const { prefix, label, destination, list, title } = match.groups;
-			const linkStart = document.positionAt(match.index);
+			const { quote, label, list } = prefix.groups;
+			const linkStart = document.positionAt(prefix.index);
 			if (noLinkRanges.contains(linkStart)) {
 				continue;
 			}
 
+			const depth = quote ? quote.replace(/[\t ]/g, '').length : 0;
+			const pattern = targetsByQuoteDepth[depth] ??= createDefinitionTargetPattern(depth);
+			pattern.lastIndex = prefix.index + prefix[0].length;
+			const match = pattern.exec(text);
+			if (!match?.groups) {
+				continue;
+			}
+
+			const { leading, destination, title } = match.groups;
 			const isAngleBracketLink = angleBracketLinkRe.test(destination);
 			// Preserve list-item shorthand such as `- [ref]: description` (vscode#162691).
 			if (list && !isAngleBracketLink && !title) {
@@ -447,12 +466,12 @@ export class MdLinkComputer {
 				continue;
 			}
 
-			const hrefOffset = match.index + prefix.length + (isAngleBracketLink ? 1 : 0);
+			const hrefOffset = match.index + (leading?.length ?? 0) + (isAngleBracketLink ? 1 : 0);
 			const hrefStart = document.positionAt(hrefOffset);
 			const hrefEnd = document.positionAt(hrefOffset + linkText.length);
 			const hrefRange = { start: hrefStart, end: hrefEnd };
 
-			const refOffset = match.index + prefix.indexOf('[') + 1;
+			const refOffset = prefix.index + prefix[0].indexOf('[') + 1;
 			const refRange = lsp.Range.create(document.positionAt(refOffset), document.positionAt(refOffset + label.length));
 			let titleRange: lsp.Range | undefined;
 			if (title) {
@@ -460,7 +479,8 @@ export class MdLinkComputer {
 				titleRange = lsp.Range.create(document.positionAt(titleOffset), document.positionAt(titleOffset + title.length));
 			}
 
-			const linkEnd = document.positionAt(match.index + match[0].length);
+			definitionEnd = match.index + match[0].length;
+			const linkEnd = document.positionAt(definitionEnd);
 			yield {
 				kind: MdLinkKind.Definition,
 				source: {

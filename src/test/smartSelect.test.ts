@@ -719,6 +719,16 @@ suite('Smart select', () => {
 		assertNestedRangesEqual(ranges![0], [0, 1, 0, 12], [0, 0, 0, 33]);
 	});
 
+	test('Smart select of multiline definition label and title', async () => {
+		const ranges = await getSelectionRangesForDocument(joinLines(
+			'[ref]:',
+			'  local.md',
+			'  "Title"',
+		), [lsp.Position.create(0, 2), lsp.Position.create(2, 4)]);
+		assertNestedRangesEqual(ranges![0], [0, 1, 0, 4], [0, 0, 2, 9]);
+		assertNestedRangesEqual(ranges![1], [2, 2, 2, 9], [0, 0, 2, 9]);
+	});
+
 	test('Smart select of link definition in target', async () => {
 		const ranges = await getSelectionRangesForDocument(joinLines(
 			`[a]: http${CURSOR}://example.com`

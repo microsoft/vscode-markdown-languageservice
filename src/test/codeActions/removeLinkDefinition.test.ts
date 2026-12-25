@@ -101,6 +101,17 @@ suite('Remove link definition code action', () => {
 		assert.strictEqual(applyActionEdit(doc, actions[0]), 'following text');
 	}));
 
+	test('Should remove a continuation title with different blockquote spacing', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'> [ref]: /url',
+			'>"title <git+ssh:one>"',
+			'> following text',
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 4 });
+		assert.strictEqual(actions.length, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), '> following text');
+	}));
+
 	test('Should return when on unused definition with title', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`text`,

@@ -905,6 +905,20 @@ suite('Link computer', () => {
 		}
 	});
 
+	test('Should follow quote depth rather than spacing in definition continuations', async () => {
+		const links = await getLinksForText(joinLines(
+			'> > [ref]:',
+			'>> <doc.md>',
+			' > > "title <git+ssh:one>',
+			'>>continued"',
+			'> [other]: /url',
+			'>>"not a title <git+ssh:two>"',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['doc.md', '/url', 'git+ssh:two']);
+		assertRangeEqual(links[0].source.hrefRange, lsp.Range.create(1, 4, 1, 10));
+		assertRangeEqual(links[0].source.titleRange!, lsp.Range.create(2, 5, 3, 12));
+	});
+
 	test('Should keep the exact definition ranges for non-breaking spaces and empty destinations', async () => {
 		const links = await getLinksForText(joinLines(
 			`[b]:\u00a0docs.md "A \\"quoted\\" title"`,

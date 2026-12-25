@@ -208,6 +208,23 @@ const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
  */
 const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<]\S*|<(?:\\[<>]|[^<>])+>)/gm;
 
+// Consume whole attributes so that names inside quoted values are never treated as links.
+const htmlAttributePattern = /([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\S+))?/dg;
+
+function getHtmlLinkAttributeRange(document: ITextDocument, node: HTMLElement, name: string): lsp.Range | undefined {
+	for (const match of node.rawAttrs.matchAll(htmlAttributePattern)) {
+		if (match[1] !== name || (match[2] ?? match[3]) !== node.rawAttributes[name]) {
+			continue;
+		}
+
+		const [start, end] = match.indices![2] ?? match.indices![3];
+		// node-html-parser omits the opening '<', tag name, and one whitespace character from rawAttrs.
+		const offset = node.range[0] + node.rawTagName.length + 2;
+		return lsp.Range.create(document.positionAt(offset + start), document.positionAt(offset + end));
+	}
+	return undefined;
+}
+
 /**
  * The place a document link links to.
  */
@@ -470,22 +487,18 @@ export class MdLinkComputer {
 		}
 	}
 
-	static readonly #linkAttrsByTag = new Map(Array.from(htmlTagPathAttrs.entries(), ([key, value]) => [key, value.map(attr => {
-		// The attribute name must start after whitespace, so that `src` doesn't match inside `data-src`
-		return { attr, regexp: new RegExp(`(?<=\\s)(${attr}=["'])([^'"]*)["']`, 'i') };
-	})]));
-
 	*#getHtmlLinksFromNode(document: ITextDocument, node: HTMLElement, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
-		const attrs = MdLinkComputer.#linkAttrsByTag.get(node.tagName);
+		const attrs = htmlTagPathAttrs.get(node.tagName);
 		if (attrs) {
+			const attributes = node.attributes;
 			for (const attr of attrs) {
-				const link = node.attributes[attr.attr];
+				const link = attributes[attr];
 				if (!link) {
 					continue;
 				}
 
-				const attrMatch = node.outerHTML.match(attr.regexp);
-				if (!attrMatch) {
+				const hrefRange = getHtmlLinkAttributeRange(document, node, attr);
+				if (!hrefRange || noLinkRanges.contains(hrefRange.start, 'html_block')) {
 					continue;
 				}
 
@@ -495,13 +508,6 @@ export class MdLinkComputer {
 					continue;
 				}
 
-				const linkStart = document.positionAt(node.range[0] + attrMatch.index! + attrMatch[1].length);
-				if (noLinkRanges.contains(linkStart, 'html_block')) {
-					continue;
-				}
-
-				const linkEnd = translatePosition(linkStart, { characterDelta: attrMatch[2].length });
-				const hrefRange = { start: linkStart, end: linkEnd };
 				yield {
 					kind: MdLinkKind.Link,
 					href: linkTarget,
@@ -510,9 +516,9 @@ export class MdLinkComputer {
 						hrefText: link,
 						resource: docUri,
 						targetRange: hrefRange,
-						hrefRange: hrefRange,
-						range: { start: linkStart, end: linkEnd },
-						...getLinkSourceFragmentInfo(document, link, linkStart, linkEnd),
+						hrefRange,
+						range: hrefRange,
+						...getLinkSourceFragmentInfo(document, link, hrefRange.start, hrefRange.end),
 						titleRange: undefined,
 					}
 				};

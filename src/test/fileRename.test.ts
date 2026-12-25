@@ -88,6 +88,27 @@ suite('File Rename', () => {
 		});
 	}));
 
+	test('Rename file should only update the actual html link attribute', withStore(async (store) => {
+		const uri = workspacePath('index.md');
+		const doc = new InMemoryDocument(uri, joinLines(
+			`<img alt="Cat"src="cat.png" title='Example src="example.png"'>`,
+			``,
+			`<a data-href="other.md" href = "doc.md">Example href="example.md"</a>`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const response = await getFileRenameEdits(store, [
+			{ oldUri: workspacePath('cat.png'), newUri: workspacePath('kitten.png') },
+			{ oldUri: workspacePath('doc.md'), newUri: workspacePath('guide.md') },
+		], workspace);
+		assertEditsEqual(response!.edit, {
+			uri, edits: [
+				lsp.TextEdit.replace(lsp.Range.create(0, 19, 0, 26), 'kitten.png'),
+				lsp.TextEdit.replace(lsp.Range.create(2, 32, 2, 38), 'guide.md'),
+			]
+		});
+	}));
+
 	test('Rename file should preserve fragments', withStore(async (store) => {
 		const uri = workspacePath('doc.md');
 		const doc = new InMemoryDocument(uri, joinLines(

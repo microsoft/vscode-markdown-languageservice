@@ -771,6 +771,33 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should skip link attributes inside quoted html values', async () => {
+		const links = await getLinksForText(joinLines(
+			`<img alt='Example src="example.png"' src="cat.png">`,
+			``,
+			`<a title="Example href='other.md'" href = 'doc.md#section'>x</a>`,
+		));
+
+		assertLinksEqual(links, [
+			{ range: lsp.Range.create(0, 42, 0, 49), sourceText: 'cat.png' },
+			{ range: lsp.Range.create(2, 43, 2, 57), sourceText: 'doc.md#section' },
+		]);
+	});
+
+	test('Should find quoted html links after adjacent attributes and across lines', async () => {
+		const links = await getLinksForText(joinLines(
+			`<img alt="Cat"src="cat.png">`,
+			``,
+			`<img`,
+			`  src = "cat's.png" />`,
+		));
+
+		assertLinksEqual(links, [
+			lsp.Range.create(0, 19, 0, 26),
+			lsp.Range.create(3, 9, 3, 18),
+		]);
+	});
+
 	test('Should find src in inline html <img>', async () => {
 		const links = await getLinksForText(joinLines(
 			`text <img src="cat.png"> more text`,

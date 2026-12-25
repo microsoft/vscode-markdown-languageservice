@@ -28,6 +28,11 @@ import { MdDocumentInfoCache, MdWorkspaceInfoCache } from '../workspaceCache.js'
 
 type LinkData = { path: URI, fragment: string; isAngleBracketLink: boolean };
 
+function withLinkFragment(target: URI, fragment: string): URI {
+	// An existing fragment can identify the resource itself, for example a notebook cell.
+	return fragment && !target.fragment ? target.with({ fragment }) : target;
+}
+
 function createHref(
 	sourceDocUri: URI,
 	link: string,
@@ -675,7 +680,7 @@ export class MdLinkProvider extends Disposable {
 				if (target.positionOrRange) {
 					inLink.target = this.#createOpenAtPosCommand(target.uri, target.positionOrRange);
 				} else {
-					inLink.target = target.uri.toString(true);
+					inLink.target = target.uri.toString();
 				}
 				break;
 		}
@@ -689,12 +694,7 @@ export class MdLinkProvider extends Disposable {
 			return undefined;
 		}
 
-		const resolved = resolveInternalDocumentLink(sourceDoc, linkText, this.#workspace);
-		if (!resolved) {
-			return undefined;
-		}
-
-		return this.#resolveInternalLinkTarget({ path: resolved.resource, fragment: resolved.linkFragment, isAngleBracketLink: false }, token);
+		return this.#resolveInternalLinkTarget({ path: href.path, fragment: href.fragment, isAngleBracketLink: false }, token);
 	}
 
 	async #resolveInternalLinkTarget(linkData: LinkData, token: lsp.CancellationToken): Promise<ResolvedDocumentLinkTarget> {
@@ -714,18 +714,11 @@ export class MdLinkProvider extends Disposable {
 			}
 
 			if (!stat) {
-				// We don't think the file exists. If it doesn't already have an extension, try tacking on a `.md` and using that instead
-				let found = false;
 				const dotMdResource = tryAppendMarkdownFileExtension(this.#config, target);
-				if (dotMdResource) {
-					if (await this.#workspace.stat(dotMdResource)) {
-						target = dotMdResource;
-						found = true;
-					}
-				}
-
-				if (!found) {
-					return { kind: 'file', uri: target };
+				if (dotMdResource && await this.#workspace.stat(dotMdResource)) {
+					target = dotMdResource;
+				} else {
+					return { kind: 'file', uri: withLinkFragment(target, linkData.fragment) };
 				}
 			}
 		}
@@ -764,7 +757,7 @@ export class MdLinkProvider extends Disposable {
 			}
 		}
 
-		return { kind: 'file', uri: target };
+		return { kind: 'file', uri: withLinkFragment(target, linkData.fragment) };
 	}
 
 	#reviveLinkHrefData(link: lsp.DocumentLink): LinkData | undefined {

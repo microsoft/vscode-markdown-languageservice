@@ -790,11 +790,31 @@ suite('Link computer', () => {
 			``,
 			`<img`,
 			`  src = "cat's.png" />`,
+			``,
+			`<img alt="Cat"/src="cat.png">`,
 		));
 
 		assertLinksEqual(links, [
 			lsp.Range.create(0, 19, 0, 26),
 			lsp.Range.create(3, 9, 3, 18),
+			lsp.Range.create(5, 20, 5, 27),
+		]);
+	});
+
+	test('Should not link a quoted duplicate of an unquoted html attribute', async () => {
+		const links = await getLinksForText(joinLines(
+			`<img src=cat.png src = "cat.png">`,
+			``,
+			`<img src="" src="real.png">`,
+		));
+
+		assertLinksEqual(links, [lsp.Range.create(2, 17, 2, 25)]);
+	});
+
+	test('Should use the raw html attribute range for a decoded link', async () => {
+		const links = await getLinksForText(`<img data-src="preview.png" src='cat&amp;dog.png' />`);
+		assertLinksEqual(links, [
+			{ range: lsp.Range.create(0, 33, 0, 48), sourceText: 'cat&dog.png' },
 		]);
 	});
 

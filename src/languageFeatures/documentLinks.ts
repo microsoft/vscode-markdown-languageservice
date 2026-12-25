@@ -208,19 +208,28 @@ const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
  */
 const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<]\S*|<(?:\\[<>]|[^<>])+>)/gm;
 
-// Consume whole attributes so that names inside quoted values are never treated as links.
-const htmlAttributePattern = /([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\S+))?/dg;
-
 function getHtmlLinkAttributeRange(document: ITextDocument, node: HTMLElement, name: string): lsp.Range | undefined {
-	for (const match of node.rawAttrs.matchAll(htmlAttributePattern)) {
-		if (match[1] !== name || (match[2] ?? match[3]) !== node.rawAttributes[name]) {
+	// Consume whole attributes so that names inside quoted values are never treated as links.
+	const pattern = /([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+)))?/g;
+	let match;
+	while ((match = pattern.exec(node.rawAttrs))) {
+		if (match[1] !== name) {
 			continue;
 		}
 
-		const [start, end] = match.indices![2] ?? match.indices![3];
+		// The parser keeps the first non-empty value, even if it's unquoted.
+		if (match[4]) {
+			return undefined;
+		}
+		const value = match[2] ?? match[3];
+		if (value !== node.rawAttributes[name]) {
+			continue;
+		}
+
 		// node-html-parser omits the opening '<', tag name, and one whitespace character from rawAttrs.
-		const offset = node.range[0] + node.rawTagName.length + 2;
-		return lsp.Range.create(document.positionAt(offset + start), document.positionAt(offset + end));
+		const attrsStart = node.range[0] + node.rawTagName.length + 2;
+		const end = attrsStart + pattern.lastIndex - 1; // Exclude the closing quote.
+		return lsp.Range.create(document.positionAt(end - value.length), document.positionAt(end));
 	}
 	return undefined;
 }
@@ -490,7 +499,8 @@ export class MdLinkComputer {
 	*#getHtmlLinksFromNode(document: ITextDocument, node: HTMLElement, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
 		const attrs = htmlTagPathAttrs.get(node.tagName);
 		if (attrs) {
-			const attributes = node.attributes;
+			// Reading node.attributes decodes every attribute, even when there are no entities.
+			const attributes = node.rawAttrs.includes('&') ? node.attributes : node.rawAttributes;
 			for (const attr of attrs) {
 				const link = attributes[attr];
 				if (!link) {

@@ -190,14 +190,14 @@ const referenceLinkPattern = new RegExp(
 	/******/r`[^\[\]\\]|` + // non bracket char, or...
 	/******/r`\[[^\[\]]*\]` + // matched bracket pair
 	/****/`)*)\]` + // end link  text
-	/****/r`\[\s*` + // Start of link def
+	/****/r`\[[ \t\r\n]*` + // Start of link def
 	/**/r`)` + // end link prefix
 	/**/r`(?<ref>(?:[^\\\]]|\\.)*?)\]` + // link def
 
 	/**/r`|` +
 
 	// [shorthand] but not [!shorthand]
-	/****/r`\[(?!\!)\s*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)\s*\]` +
+	/****/r`\[(?!\!)[ \t\r\n]*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)[ \t\r\n]*\]` +
 	r`)` +
 	r`(?![\(])`,  // Must not be followed by a paren to avoid matching normal links
 	'gm');
@@ -337,11 +337,13 @@ export class MdLinkComputer {
 			let hrefEnd: lsp.Position;
 			let reference = match.groups['ref'];
 			if (reference === '') { // [ref][],
-				reference = match.groups['text'].trim();
-				if (!reference) {
+				// Only spaces, tabs and line endings are padding in a reference label.
+				const label = /[^ \t\r\n](?:.*[^ \t\r\n])?/s.exec(match.groups['text']);
+				if (!label) {
 					continue;
 				}
-				const offset = linkStartOffset + 1;
+				reference = label[0];
+				const offset = linkStartOffset + (match[0].startsWith('!') ? 2 : 1) + label.index;
 				hrefStart = document.positionAt(offset);
 				hrefEnd = document.positionAt(offset + reference.length);
 			} else if (reference) { // [text][ref]
@@ -363,12 +365,12 @@ export class MdLinkComputer {
 				hrefStart = document.positionAt(offset);
 				hrefEnd = document.positionAt(offset + reference.length);
 			} else if (match.groups['shorthand']) { // [ref]
-				reference = match.groups['shorthand'].trim();
-				if (!reference) {
+				reference = match.groups['shorthand'];
+				if (!/[^ \t\r\n]/.test(reference)) {
 					continue;
 				}
 
-				const offset = linkStartOffset + 1;
+				const offset = linkStartOffset + match[0].indexOf(reference, 1);
 				hrefStart = document.positionAt(offset);
 				const line = getLine(document, hrefStart.line);
 

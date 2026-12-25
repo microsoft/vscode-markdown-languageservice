@@ -308,10 +308,10 @@ export class DiagnosticComputer {
 			return;
 		}
 
-		const definitionMultiMap = new Map<string, MdLinkDefinition[]>();
+		const definitionMultiMap = new ReferenceLinkMap<MdLinkDefinition[]>();
 		for (const link of links) {
 			if (link.kind === MdLinkKind.Definition) {
-				const existing = definitionMultiMap.get(link.ref.text);
+				const existing = definitionMultiMap.lookup(link.ref.text);
 				if (existing) {
 					existing.push(link);
 				} else {
@@ -320,7 +320,7 @@ export class DiagnosticComputer {
 			}
 		}
 
-		for (const [ref, defs] of definitionMultiMap) {
+		for (const defs of definitionMultiMap) {
 			if (defs.length <= 1) {
 				continue;
 			}
@@ -328,7 +328,7 @@ export class DiagnosticComputer {
 			for (const duplicateDef of defs) {
 				yield {
 					code: DiagnosticCode.link_duplicateDefinition,
-					message: l10n.t('Link definition for \'{0}\' already exists', ref),
+					message: l10n.t('Link definition for \'{0}\' already exists', duplicateDef.ref.text),
 					range: duplicateDef.ref.range,
 					severity: errorSeverity,
 					relatedInformation:

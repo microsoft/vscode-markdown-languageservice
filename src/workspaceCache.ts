@@ -4,12 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from 'vscode-languageserver-protocol';
-import { URI } from 'vscode-uri';
-import { getDocUri, ITextDocument } from './types/textDocument';
-import { Disposable } from './util/dispose';
-import { lazy, Lazy } from './util/lazy';
-import { ResourceMap } from './util/resourceMap';
-import { IWorkspace } from './workspace';
+import { URI } from './util/vscodeUri.js';
+import { getDocUri, ITextDocument } from './types/textDocument.js';
+import { Disposable } from './util/dispose.js';
+import { lazy, Lazy } from './util/lazy.js';
+import { ResourceMap } from './util/resourceMap.js';
+import { IWorkspace } from './workspace.js';
 
 
 
@@ -85,11 +85,16 @@ export class MdDocumentInfoCache<T> extends Disposable {
 	}
 
 	#resetEntry(document: ITextDocument): Lazy<Promise<T>> {
-		// TODO: cancel old request?
+		const uri = getDocUri(document);
+		const existing = this.#cache.get(uri);
+		if (existing) {
+			existing.cts.cancel();
+			existing.cts.dispose();
+		}
 
 		const cts = new CancellationTokenSource();
 		const value = lazy(() => this.#getValue(document, cts.token));
-		this.#cache.set(getDocUri(document), { value, cts });
+		this.#cache.set(uri, { value, cts });
 		return value;
 	}
 
@@ -100,6 +105,14 @@ export class MdDocumentInfoCache<T> extends Disposable {
 	}
 
 	#onDidDeleteDocument(resource: URI) {
+		this.#evict(resource);
+	}
+
+	public invalidate(resource: URI): void {
+		this.#evict(resource);
+	}
+
+	#evict(resource: URI): void {
 		const entry = this.#cache.get(resource);
 		if (entry) {
 			entry.cts.cancel();

@@ -5,18 +5,18 @@
 
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
-import { URI } from 'vscode-uri';
-import { getLsConfiguration } from '../config';
-import { MdDefinitionProvider } from '../languageFeatures/definitions';
-import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks';
-import { MdTableOfContentsProvider } from '../tableOfContents';
-import { InMemoryDocument } from '../types/inMemoryDocument';
-import { noopToken } from '../util/cancellation';
-import { IWorkspace } from '../workspace';
-import { createNewMarkdownEngine } from './engine';
-import { InMemoryWorkspace } from './inMemoryWorkspace';
-import { nulLogger } from './nulLogging';
-import { DisposableStore, joinLines, withStore, workspacePath } from './util';
+import { getLsConfiguration } from '../config.js';
+import { MdDefinitionProvider } from '../languageFeatures/definitions.js';
+import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
+import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { InMemoryDocument } from '../types/inMemoryDocument.js';
+import { noopToken } from '../util/cancellation.js';
+import { URI } from '../util/vscodeUri.js';
+import { IWorkspace } from '../workspace.js';
+import { createNewMarkdownEngine } from './engine.js';
+import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { nulLogger } from './nulLogging.js';
+import { DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
 
 function getDefinition(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position, workspace: IWorkspace) {
@@ -72,6 +72,42 @@ suite('Definitions', () => {
 		assertDefinitionsEqual(defs!,
 			{ uri: docUri, line: 2 },
 		);
+	}));
+
+	test('Should find the first matching label without composing Unicode accents', withStore(async (store) => {
+		const docUri = workspacePath('doc.md');
+		const doc = new InMemoryDocument(docUri, joinLines(
+			`[link][cafe\u0301 STRASSE]`,
+			``,
+			`[caf\u00e9 STRASSE]: https://example.com/1`,
+			`[cafe\u0301  stra\u00dfe]: https://example.com/2`,
+			`[cafe\u0301 STRASSE]: https://example.com/3`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const defs = await getDefinition(store, doc, { line: 0, character: 8 }, workspace);
+		assertDefinitionsEqual(defs!, { uri: docUri, line: 3 });
+	}));
+
+	test('Should preserve leading and trailing non-breaking spaces in reference labels', withStore(async (store) => {
+		const docUri = workspacePath('doc.md');
+		const references = [
+			`[link][\u00a0foo]`, `[\u00a0foo]`, `[\u00a0foo][]`,
+			`[link][foo\u00a0]`, `[foo\u00a0]`, `[foo\u00a0][]`,
+		];
+		const doc = new InMemoryDocument(docUri, joinLines(
+			...references,
+			``,
+			`[foo]: https://example.com/plain`,
+			`[\u00a0foo]: https://example.com/leading`,
+			`[foo\u00a0]: https://example.com/trailing`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		for (const [line, reference] of references.entries()) {
+			const defs = await getDefinition(store, doc, { line, character: reference.indexOf('foo') }, workspace);
+			assertDefinitionsEqual(defs!, { uri: docUri, line: line < 3 ? 8 : 9 });
+		}
 	}));
 
 	test('Should find definition links using shorthand', withStore(async (store) => {

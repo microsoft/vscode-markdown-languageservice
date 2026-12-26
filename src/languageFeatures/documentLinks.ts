@@ -6,25 +6,30 @@
 import * as l10n from '@vscode/l10n';
 import { HTMLElement, parse } from 'node-html-parser';
 import * as lsp from 'vscode-languageserver-protocol';
-import { URI } from 'vscode-uri';
-import { LsConfiguration } from '../config';
-import { ILogger, LogLevel } from '../logging';
-import { IMdParser, Token } from '../parser';
-import { MdTableOfContentsProvider } from '../tableOfContents';
-import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink';
-import { translatePosition } from '../types/position';
-import { rangeContains } from '../types/range';
-import { ITextDocument, getDocUri, getLine } from '../types/textDocument';
-import { coalesce } from '../util/arrays';
-import { Disposable } from '../util/dispose';
-import { htmlTagPathAttrs } from '../util/html';
-import { resolveInternalDocumentLink } from '../util/mdLinks';
-import { parseLocationInfoFromFragment } from '../util/path';
-import { r } from '../util/string';
-import { tryDecodeUri } from '../util/uri';
-import { IWorkspace, tryAppendMarkdownFileExtension } from '../workspace';
-import { MdDocumentInfoCache, MdWorkspaceInfoCache } from '../workspaceCache';
+import { LsConfiguration } from '../config.js';
+import { ILogger, LogLevel } from '../logging.js';
+import { IMdParser } from '../parser.js';
+import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
+import { translatePosition } from '../types/position.js';
+import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
+import { coalesce } from '../util/arrays.js';
+import { Disposable } from '../util/dispose.js';
+import { htmlTagPathAttrs } from '../util/html.js';
+import { resolveInternalDocumentLink } from '../util/mdLinks.js';
+import { NoLinkRanges } from '../util/noLinkRanges.js';
+import { parseLocationInfoFromFragment } from '../util/path.js';
+import { r } from '../util/string.js';
+import { URI } from '../util/vscodeUri.js';
+import { IWorkspace, tryAppendMarkdownFileExtension } from '../workspace.js';
+import { MdDocumentInfoCache, MdWorkspaceInfoCache } from '../workspaceCache.js';
 
+type LinkData = { path: URI, fragment: string; isAngleBracketLink: boolean };
+
+function withLinkFragment(target: URI, fragment: string): URI {
+	// An existing fragment can identify the resource itself, for example a notebook cell.
+	return fragment && !target.fragment ? target.with({ fragment }) : target;
+}
 
 function createHref(
 	sourceDocUri: URI,
@@ -34,7 +39,7 @@ function createHref(
 	if (/^[a-z\-][a-z\-]+:/i.test(link)) {
 		// Looks like a uri
 		try {
-			return { kind: HrefKind.External, uri: URI.parse(tryDecodeUri(link)) };
+			return { kind: HrefKind.External, uri: URI.parse(link), rawTarget: link };
 		} catch (e) {
 			console.warn(r`Failed to parse link ${link} in ${sourceDocUri.toString(true)}`);
 			return undefined;
@@ -91,7 +96,7 @@ function createMdLink(
 
 	let titleRange: lsp.Range | undefined;
 	if (titleMatch) {
-		const indexOfTitleInLink = fullMatch.indexOf(titleMatch);
+		const indexOfTitleInLink = fullMatch.indexOf(titleMatch, pre.length + rawLink.length);
 		if (indexOfTitleInLink >= 0) {
 			const titleStartOffset = linkStartOffset + indexOfTitleInLink;
 			titleRange = lsp.Range.create(
@@ -185,14 +190,14 @@ const referenceLinkPattern = new RegExp(
 	/******/r`[^\[\]\\]|` + // non bracket char, or...
 	/******/r`\[[^\[\]]*\]` + // matched bracket pair
 	/****/`)*)\]` + // end link  text
-	/****/r`\[\s*` + // Start of link def
+	/****/r`\[[ \t\r\n]*` + // Start of link def
 	/**/r`)` + // end link prefix
 	/**/r`(?<ref>(?:[^\\\]]|\\.)*?)\]` + // link def
 
 	/**/r`|` +
 
 	// [shorthand] but not [!shorthand]
-	/****/r`\[(?!\!)\s*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)\s*\]` +
+	/****/r`\[(?!\!)[ \t\r\n]*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)[ \t\r\n]*\]` +
 	r`)` +
 	r`(?![\(])`,  // Must not be followed by a paren to avoid matching normal links
 	'gm');
@@ -206,84 +211,6 @@ const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
  * Matches `[text]: link`
  */
 const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<]\S*|<(?:\\[<>]|[^<>])+>)/gm;
-
-class InlineRanges {
-
-	public static create() {
-		return new InlineRanges();
-	}
-
-	readonly #map: Map</* line number */ number, lsp.Range[]>;
-
-	private constructor(data?: ReadonlyMap<number, lsp.Range[]>) {
-		this.#map = new Map(data);
-	}
-
-	public get(line: number): lsp.Range[] {
-		return this.#map.get(line) || [];
-	}
-
-	public add(range: lsp.Range): void {
-		// Register the range for all lines that it covers
-		for (let line = range.start.line; line <= range.end.line; line++) {
-			let ranges = this.#map.get(line);
-			if (!ranges) {
-				ranges = [];
-				this.#map.set(line, ranges);
-			}
-			ranges.push(range);
-		}
-	}
-
-	public concat(newRanges: Iterable<lsp.Range>): InlineRanges {
-		const result = new InlineRanges(this.#map);
-		for (const range of newRanges) {
-			result.add(range);
-		}
-		return result;
-	}
-}
-
-const inlineCodePattern = /(?<!`)(`+)((?:.+?|.*?(?:(?:\r?\n).+?)*?)(?:\r?\n)?\1)(?!`)/gm;
-
-class NoLinkRanges {
-	public static compute(tokens: readonly Token[], document: ITextDocument): NoLinkRanges {
-		const multiline = tokens
-			.filter(t => (t.type === 'code_block' || t.type === 'fence' || t.type === 'html_block') && !!t.map)
-			.map(t => ({ type: t.type, range: t.map as [number, number] }));
-
-		const inlineRanges = InlineRanges.create();
-		const text = document.getText();
-		for (const match of text.matchAll(inlineCodePattern)) {
-			const startOffset = match.index ?? 0;
-			const startPosition = document.positionAt(startOffset);
-			inlineRanges.add(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
-		}
-
-		return new NoLinkRanges(multiline, inlineRanges);
-	}
-
-	private constructor(
-		/**
-		 * Block element ranges, such as code blocks. Represented by [line_start, line_end).
-		 */
-		public readonly multiline: ReadonlyArray<{ type: string, range: [number, number] }>,
-
-		/**
-		 * Inline code spans where links should not be detected
-		 */
-		public readonly inline: InlineRanges,
-	) { }
-
-	contains(position: lsp.Position, excludeType = ''): boolean {
-		return this.multiline.some(({ type, range }) => type !== excludeType && position.line >= range[0] && position.line < range[1]) ||
-			!!this.inline.get(position.line)?.some(inlineRange => rangeContains(inlineRange, position));
-	}
-
-	concatInline(inlineRanges: Iterable<lsp.Range>): NoLinkRanges {
-		return new NoLinkRanges(this.multiline, this.inline.concat(inlineRanges));
-	}
-}
 
 /**
  * The place a document link links to.
@@ -410,11 +337,13 @@ export class MdLinkComputer {
 			let hrefEnd: lsp.Position;
 			let reference = match.groups['ref'];
 			if (reference === '') { // [ref][],
-				reference = match.groups['text'].trim();
-				if (!reference) {
+				// Only spaces, tabs and line endings are padding in a reference label.
+				const label = /[^ \t\r\n](?:.*[^ \t\r\n])?/s.exec(match.groups['text']);
+				if (!label) {
 					continue;
 				}
-				const offset = linkStartOffset + 1;
+				reference = label[0];
+				const offset = linkStartOffset + (match[0].startsWith('!') ? 2 : 1) + label.index;
 				hrefStart = document.positionAt(offset);
 				hrefEnd = document.positionAt(offset + reference.length);
 			} else if (reference) { // [text][ref]
@@ -436,12 +365,12 @@ export class MdLinkComputer {
 				hrefStart = document.positionAt(offset);
 				hrefEnd = document.positionAt(offset + reference.length);
 			} else if (match.groups['shorthand']) { // [ref]
-				reference = match.groups['shorthand'].trim();
-				if (!reference) {
+				reference = match.groups['shorthand'];
+				if (!/[^ \t\r\n]/.test(reference)) {
 					continue;
 				}
 
-				const offset = linkStartOffset + 1;
+				const offset = linkStartOffset + match[0].indexOf(reference, 1);
 				hrefStart = document.positionAt(offset);
 				const line = getLine(document, hrefStart.line);
 
@@ -524,7 +453,7 @@ export class MdLinkComputer {
 					range: { start: linkStart, end: linkEnd },
 					targetRange: hrefRange,
 					hrefRange,
-					...getLinkSourceFragmentInfo(document, rawLinkText, hrefStart, hrefEnd),
+					...getLinkSourceFragmentInfo(document, linkText, hrefStart, hrefEnd),
 					titleRange: undefined, // TODO: support title
 				},
 				ref: { text: reference, range: refRange },
@@ -662,30 +591,30 @@ export class MdLinkProvider extends Disposable {
 		return coalesce(links.map(data => this.#toValidDocumentLink(data, definitions)));
 	}
 
-	public async resolveDocumentLink(link: lsp.DocumentLink, token: lsp.CancellationToken): Promise<lsp.DocumentLink | undefined> {
-		const href = this.#reviveLinkHrefData(link);
-		if (!href) {
+	public async resolveDocumentLink(inLink: lsp.DocumentLink, token: lsp.CancellationToken): Promise<lsp.DocumentLink | undefined> {
+		const linkData = this.#reviveLinkHrefData(inLink);
+		if (!linkData) {
 			return undefined;
 		}
 
-		const target = await this.#resolveInternalLinkTarget(href.path, href.fragment, token);
+		const target = await this.#resolveInternalLinkTarget(linkData, token);
 		switch (target.kind) {
 			case 'folder':
-				link.target = this.#createCommandUri('revealInExplorer', href.path);
+				inLink.target = this.#createCommandUri('revealInExplorer', linkData.path);
 				break;
 			case 'external':
-				link.target = target.uri.toString(true);
+				inLink.target = target.uri.toString(true);
 				break;
 			case 'file':
 				if (target.positionOrRange) {
-					link.target = this.#createOpenAtPosCommand(target.uri, target.positionOrRange);
+					inLink.target = this.#createOpenAtPosCommand(target.uri, target.positionOrRange);
 				} else {
-					link.target = target.uri.toString(true);
+					inLink.target = target.uri.toString();
 				}
 				break;
 		}
 
-		return link;
+		return inLink;
 	}
 
 	public async resolveLinkTarget(linkText: string, sourceDoc: URI, token: lsp.CancellationToken): Promise<ResolvedDocumentLinkTarget | undefined> {
@@ -694,16 +623,11 @@ export class MdLinkProvider extends Disposable {
 			return undefined;
 		}
 
-		const resolved = resolveInternalDocumentLink(sourceDoc, linkText, this.#workspace);
-		if (!resolved) {
-			return undefined;
-		}
-
-		return this.#resolveInternalLinkTarget(resolved.resource, resolved.linkFragment, token);
+		return this.#resolveInternalLinkTarget({ path: href.path, fragment: href.fragment, isAngleBracketLink: false }, token);
 	}
 
-	async #resolveInternalLinkTarget(linkPath: URI, linkFragment: string, token: lsp.CancellationToken): Promise<ResolvedDocumentLinkTarget> {
-		let target = linkPath;
+	async #resolveInternalLinkTarget(linkData: LinkData, token: lsp.CancellationToken): Promise<ResolvedDocumentLinkTarget> {
+		let target = linkData.path;
 
 		// If there's a containing document, don't bother with trying to resolve the
 		// link to a workspace file as one will not exist
@@ -719,28 +643,21 @@ export class MdLinkProvider extends Disposable {
 			}
 
 			if (!stat) {
-				// We don't think the file exists. If it doesn't already have an extension, try tacking on a `.md` and using that instead
-				let found = false;
 				const dotMdResource = tryAppendMarkdownFileExtension(this.#config, target);
-				if (dotMdResource) {
-					if (await this.#workspace.stat(dotMdResource)) {
-						target = dotMdResource;
-						found = true;
-					}
-				}
-
-				if (!found) {
-					return { kind: 'file', uri: target };
+				if (dotMdResource && await this.#workspace.stat(dotMdResource)) {
+					target = dotMdResource;
+				} else {
+					return { kind: 'file', uri: withLinkFragment(target, linkData.fragment) };
 				}
 			}
 		}
 
-		if (!linkFragment) {
+		if (!linkData.fragment) {
 			return { kind: 'file', uri: target };
 		}
 
 		// Try navigating with fragment that sets line number
-		const locationLinkPosition = parseLocationInfoFromFragment(linkFragment);
+		const locationLinkPosition = parseLocationInfoFromFragment(linkData.fragment);
 		if (locationLinkPosition) {
 			return { kind: 'file', uri: target, positionOrRange: locationLinkPosition };
 		}
@@ -753,16 +670,26 @@ export class MdLinkProvider extends Disposable {
 
 		if (doc) {
 			const toc = await this.#tocProvider.getForContainingDoc(doc, token);
-			const entry = toc.lookupByFragment(linkFragment);
+			let entry = toc.lookByLink({ fragment: linkData.fragment, isAngleBracketLink: linkData.isAngleBracketLink });
+			if (!entry) {
+				// Also check HTML id attributes
+				const tocWithHtmlIds = await this.#tocProvider.getForDocument(doc, { includeHtmlIds: true });
+				entry = tocWithHtmlIds.lookByLink({ fragment: linkData.fragment, isAngleBracketLink: linkData.isAngleBracketLink });
+			}
 			if (entry) {
-				return { kind: 'file', uri: URI.parse(entry.headerLocation.uri), positionOrRange: entry.headerLocation.range.start, fragment: linkFragment };
+				return {
+					kind: 'file',
+					uri: URI.parse(entry.declarationLocation.uri),
+					positionOrRange: entry.declarationLocation.range.start,
+					fragment: linkData.fragment
+				};
 			}
 		}
 
-		return { kind: 'file', uri: target };
+		return { kind: 'file', uri: withLinkFragment(target, linkData.fragment) };
 	}
 
-	#reviveLinkHrefData(link: lsp.DocumentLink): { path: URI, fragment: string } | undefined {
+	#reviveLinkHrefData(link: lsp.DocumentLink): LinkData | undefined {
 		if (!link.data) {
 			return undefined;
 		}
@@ -772,7 +699,11 @@ export class MdLinkProvider extends Disposable {
 			return undefined;
 		}
 
-		return { path: URI.from(mdLink.href.path), fragment: mdLink.href.fragment };
+		return {
+			path: URI.from(mdLink.href.path),
+			fragment: mdLink.href.fragment,
+			isAngleBracketLink: mdLink.source.isAngleBracketLink,
+		};
 	}
 
 	#toValidDocumentLink(link: MdLink, definitionSet: LinkDefinitionSet): lsp.DocumentLink | undefined {
@@ -780,7 +711,7 @@ export class MdLinkProvider extends Disposable {
 			case HrefKind.External: {
 				return {
 					range: link.source.hrefRange,
-					target: link.href.uri.toString(true),
+					target: link.href.rawTarget,
 				};
 			}
 			case HrefKind.Internal: {

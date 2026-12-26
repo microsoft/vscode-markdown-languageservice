@@ -3,25 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import * as l10n from '@vscode/l10n';
-import * as path from 'path';
+import * as path from 'node:path';
 import * as lsp from 'vscode-languageserver-protocol';
-import { URI, Utils } from 'vscode-uri';
-import { LsConfiguration, defaultMarkdownFileExtension } from '../config';
-import { ILogger, LogLevel } from '../logging';
-import { IMdParser } from '../parser';
-import { ISlugifier } from '../slugify';
-import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents';
-import { HrefKind, InternalHref, MdLink, MdLinkKind, MdLinkSource } from '../types/documentLink';
-import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument';
-import { arePositionsEqual, translatePosition } from '../types/position';
-import { modifyRange, rangeContains } from '../types/range';
-import { ITextDocument, getDocUri } from '../types/textDocument';
-import { WorkspaceEditBuilder } from '../util/editBuilder';
-import { escapeForAngleBracketLink, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks';
-import { computeRelativePath } from '../util/path';
-import { tryDecodeUri } from '../util/uri';
-import { IWorkspace, statLinkToMarkdownFile } from '../workspace';
-import { MdHeaderReference, MdLinkReference, MdReference, MdReferenceKind, MdReferencesProvider } from './references';
+import { LsConfiguration, defaultMarkdownFileExtension } from '../config.js';
+import { ILogger, LogLevel } from '../logging.js';
+import { IMdParser } from '../parser.js';
+import { ISlugifier } from '../slugify.js';
+import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
+import { HrefKind, InternalHref, MdLink, MdLinkKind, MdLinkSource } from '../types/documentLink.js';
+import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument.js';
+import { arePositionsEqual, translatePosition } from '../types/position.js';
+import { modifyRange, rangeContains } from '../types/range.js';
+import { ITextDocument, getDocUri } from '../types/textDocument.js';
+import { WorkspaceEditBuilder } from '../util/editBuilder.js';
+import { escapeForAngleBracketLink, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks.js';
+import { computeRelativePath } from '../util/path.js';
+import { tryDecodeUri } from '../util/uri.js';
+import { URI, Utils } from '../util/vscodeUri.js';
+import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
+import { MdHeaderReference, MdHtmlIdReference, MdLinkReference, MdReference, MdReferenceKind, MdReferencesProvider } from './references.js';
 
 export interface MdReferencesResponse {
 	readonly references: readonly MdReference[];
@@ -88,7 +88,10 @@ export class MdRenameProvider {
 		const triggerRef = allRefsInfo.triggerRef;
 		switch (triggerRef.kind) {
 			case MdReferenceKind.Header: {
-				return { range: triggerRef.headerTextLocation.range, placeholder: triggerRef.headerText };
+				return { range: triggerRef.header.idDeclarationLocation.range, placeholder: triggerRef.header.text };
+			}
+			case MdReferenceKind.HtmlId: {
+				return { range: triggerRef.htmlId.declarationLocation.range, placeholder: triggerRef.htmlId.text };
 			}
 			case MdReferenceKind.Link: {
 				if (triggerRef.link.kind === MdLinkKind.Definition) {
@@ -105,11 +108,15 @@ export class MdRenameProvider {
 				// See if we are renaming the fragment or the path
 				const { hrefFragmentRange } = triggerRef.link.source;
 				if (hrefFragmentRange && rangeContains(hrefFragmentRange, position)) {
-					const declaration = this.#findHeaderDeclaration(allRefsInfo.references);
-					return {
-						range: hrefFragmentRange,
-						placeholder: declaration ? declaration.headerText : document.getText(hrefFragmentRange),
-					};
+					const headerDeclaration = this.#findHeaderDeclaration(allRefsInfo.references);
+					if (headerDeclaration) {
+						return { range: hrefFragmentRange, placeholder: headerDeclaration.header.text };
+					}
+					const htmlIdDeclaration = this.#findHtmlIdDeclaration(allRefsInfo.references);
+					if (htmlIdDeclaration) {
+						return { range: hrefFragmentRange, placeholder: htmlIdDeclaration.htmlId.text };
+					}
+					return { range: hrefFragmentRange, placeholder: document.getText(hrefFragmentRange) };
 				}
 
 				const range = getFilePathRange(triggerRef.link);
@@ -123,6 +130,10 @@ export class MdRenameProvider {
 
 	#findHeaderDeclaration(references: readonly MdReference[]): MdHeaderReference | undefined {
 		return references.find(ref => ref.isDefinition && ref.kind === MdReferenceKind.Header) as MdHeaderReference | undefined;
+	}
+
+	#findHtmlIdDeclaration(references: readonly MdReference[]): MdHtmlIdReference | undefined {
+		return references.find(ref => ref.isDefinition && ref.kind === MdReferenceKind.HtmlId) as MdHtmlIdReference | undefined;
 	}
 
 	public async provideRenameEdits(document: ITextDocument, position: lsp.Position, newName: string, token: lsp.CancellationToken): Promise<lsp.WorkspaceEdit | undefined> {
@@ -141,7 +152,7 @@ export class MdRenameProvider {
 			return this.#renameReferenceLinks(allRefsInfo, newName);
 		} else if (triggerRef.kind === MdReferenceKind.Link && triggerRef.link.href.kind === HrefKind.External) {
 			return this.#renameExternalLink(allRefsInfo, newName);
-		} else if (triggerRef.kind === MdReferenceKind.Header || (triggerRef.kind === MdReferenceKind.Link && triggerRef.link.source.hrefFragmentRange && rangeContains(triggerRef.link.source.hrefFragmentRange, position) && (triggerRef.link.kind === MdLinkKind.Definition || triggerRef.link.kind === MdLinkKind.Link && triggerRef.link.href.kind === HrefKind.Internal))) {
+		} else if (triggerRef.kind === MdReferenceKind.Header || triggerRef.kind === MdReferenceKind.HtmlId || (triggerRef.kind === MdReferenceKind.Link && triggerRef.link.source.hrefFragmentRange && rangeContains(triggerRef.link.source.hrefFragmentRange, position) && (triggerRef.link.kind === MdLinkKind.Definition || triggerRef.link.kind === MdLinkKind.Link && triggerRef.link.href.kind === HrefKind.Internal))) {
 			return this.#renameFragment(allRefsInfo, newName, token);
 		} else if (triggerRef.kind === MdReferenceKind.Link && !(triggerRef.link.source.hrefFragmentRange && rangeContains(triggerRef.link.source.hrefFragmentRange, position)) && (triggerRef.link.kind === MdLinkKind.Link || triggerRef.link.kind === MdLinkKind.Definition) && triggerRef.link.href.kind === HrefKind.Internal) {
 			return this.#renameFilePath(triggerRef.link.source.resource, triggerRef.link.href, allRefsInfo, newName, token);
@@ -207,7 +218,7 @@ export class MdRenameProvider {
 			// There are two cases of this to consider:
 			//
 			// - The new name duplicates an existing header. In this case, we need to use the unique slug of the new header
-			// but also potentially update links to the other duplicated headers. 
+			// but also potentially update links to the other duplicated headers.
 			//
 			// - The old header was duplicated. This may result in links to other instances of the duplicated headers changing
 			//
@@ -245,7 +256,7 @@ export class MdRenameProvider {
 						return;
 					}
 
-					if (oldEntry.headerLocation.range.start.line === existingHeader.location.range.start.line) {
+					if (oldEntry.declarationLocation.range.start.line === existingHeader.location.range.start.line) {
 						newSlug = newEntry.slug; // Take the new slug from the edited document
 						return;
 					}
@@ -256,7 +267,7 @@ export class MdRenameProvider {
 				});
 
 				for (const changedHeader of changedHeaders) {
-					const refs = await this.#getAllReferences(doc, changedHeader.headerLocation.range.start, token);
+					const refs = await this.#getAllReferences(doc, changedHeader.declarationLocation.range.start, token);
 					if (token.isCancellationRequested) {
 						return;
 					}
@@ -273,7 +284,11 @@ export class MdRenameProvider {
 		for (const ref of allRefsInfo.references) {
 			switch (ref.kind) {
 				case MdReferenceKind.Header:
-					builder.replace(URI.parse(ref.location.uri), ref.headerTextLocation.range, newHeaderText);
+					builder.replace(URI.parse(ref.location.uri), ref.header.idDeclarationLocation.range, newHeaderText);
+					break;
+
+				case MdReferenceKind.HtmlId:
+					builder.replace(URI.parse(ref.location.uri), ref.htmlId.declarationLocation.range, newSlug.value);
 					break;
 
 				case MdReferenceKind.Link:

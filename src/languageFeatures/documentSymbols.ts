@@ -4,12 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as lsp from 'vscode-languageserver-protocol';
-import { ILogger, LogLevel } from '../logging';
-import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents';
-import { MdLinkDefinition, MdLinkKind } from '../types/documentLink';
-import { isBefore } from '../types/position';
-import { ITextDocument } from '../types/textDocument';
-import { MdLinkProvider } from './documentLinks';
+import { ILogger, LogLevel } from '../logging.js';
+import { MdTableOfContentsProvider, TableOfContents, TocEntry, TocHeaderEntry } from '../tableOfContents.js';
+import { MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
+import { isBefore } from '../types/position.js';
+import { ITextDocument } from '../types/textDocument.js';
+import { MdLinkProvider } from './documentLinks.js';
 
 export interface MdDocumentSymbol extends lsp.DocumentSymbol {
 	/** The original heading level (1–6), omitted for link definitions. */
@@ -97,6 +97,10 @@ export class MdDocumentSymbolProvider {
 	#buildTocSymbolTree(root: MarkdownSymbol, entries: readonly TocEntry[], additionalSymbols: MdDocumentSymbol[]): void {
 		let parent: MarkdownSymbol | undefined = root;
 		for (const entry of entries) {
+			if (entry.kind !== 'header') {
+				continue;
+			}
+
 			while (additionalSymbols.length && isBefore(additionalSymbols[0].range.end, entry.sectionLocation.range.start)) {
 				parent.children.push(additionalSymbols.shift()!);
 			}
@@ -118,7 +122,7 @@ export class MdDocumentSymbolProvider {
 		}
 	}
 
-	#tocToDocumentSymbol(entry: TocEntry): MdDocumentSymbol {
+	#tocToDocumentSymbol(entry: TocHeaderEntry): MdDocumentSymbol {
 		return {
 			name: entry.text || '#'.repeat(entry.level),
 			headingLevel: entry.level,

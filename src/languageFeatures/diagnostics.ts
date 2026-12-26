@@ -4,22 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as l10n from '@vscode/l10n';
-import * as picomatch from 'picomatch';
+import picomatch from 'picomatch';
 import * as lsp from 'vscode-languageserver-protocol';
-import { URI } from 'vscode-uri';
-import { LsConfiguration } from '../config';
-import { ILogger, LogLevel } from '../logging';
-import { MdTableOfContentsProvider, TableOfContents } from '../tableOfContents';
-import { HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink';
-import { translatePosition } from '../types/position';
-import { modifyRange } from '../types/range';
-import { getDocUri, ITextDocument } from '../types/textDocument';
-import { Disposable, IDisposable } from '../util/dispose';
-import { Limiter } from '../util/limiter';
-import { isSameResource, looksLikeMarkdownUri, parseLocationInfoFromFragment } from '../util/path';
-import { ResourceMap } from '../util/resourceMap';
-import { FileStat, IWorkspace, IWorkspaceWithWatching, statLinkToMarkdownFile } from '../workspace';
-import { MdLinkProvider } from './documentLinks';
+import { LsConfiguration } from '../config.js';
+import { ILogger, LogLevel } from '../logging.js';
+import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink.js';
+import { translatePosition } from '../types/position.js';
+import { modifyRange } from '../types/range.js';
+import { getDocUri, ITextDocument } from '../types/textDocument.js';
+import { Disposable, IDisposable } from '../util/dispose.js';
+import { Limiter } from '../util/limiter.js';
+import { isSameResource, looksLikeMarkdownUri, parseLocationInfoFromFragment } from '../util/path.js';
+import { ResourceMap } from '../util/resourceMap.js';
+import { URI } from '../util/vscodeUri.js';
+import { FileStat, IWorkspace, IWorkspaceWithWatching, statLinkToMarkdownFile } from '../workspace.js';
+import { MdLinkProvider } from './documentLinks.js';
 
 /**
  * The severity at which diagnostics are reported
@@ -217,7 +217,7 @@ export class DiagnosticComputer {
 			return [];
 		}
 
-		const toc = await this.#tocProvider.getForDocument(doc);
+		const toc = await this.#tocProvider.getForDocument(doc, { includeHtmlIds: true });
 		if (token.isCancellationRequested) {
 			return [];
 		}
@@ -228,7 +228,7 @@ export class DiagnosticComputer {
 				&& link.source.hrefText.startsWith('#')
 				&& isSameResource(link.href.path, getDocUri(doc))
 				&& link.href.fragment
-				&& !tocLookupByLink(toc, { source: link.source, fragment: link.href.fragment })
+				&& !toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.href.fragment })
 			) {
 				// Don't validate line number links
 				if (parseLocationInfoFromFragment(link.href.fragment)) {
@@ -308,10 +308,10 @@ export class DiagnosticComputer {
 			return;
 		}
 
-		const definitionMultiMap = new Map<string, MdLinkDefinition[]>();
+		const definitionMultiMap = new ReferenceLinkMap<MdLinkDefinition[]>();
 		for (const link of links) {
 			if (link.kind === MdLinkKind.Definition) {
-				const existing = definitionMultiMap.get(link.ref.text);
+				const existing = definitionMultiMap.lookup(link.ref.text);
 				if (existing) {
 					existing.push(link);
 				} else {
@@ -320,7 +320,7 @@ export class DiagnosticComputer {
 			}
 		}
 
-		for (const [ref, defs] of definitionMultiMap) {
+		for (const defs of definitionMultiMap) {
 			if (defs.length <= 1) {
 				continue;
 			}
@@ -328,7 +328,7 @@ export class DiagnosticComputer {
 			for (const duplicateDef of defs) {
 				yield {
 					code: DiagnosticCode.link_duplicateDefinition,
-					message: l10n.t('Link definition for \'{0}\' already exists', ref),
+					message: l10n.t('Link definition for \'{0}\' already exists', duplicateDef.ref.text),
 					range: duplicateDef.ref.range,
 					severity: errorSeverity,
 					relatedInformation:
@@ -396,7 +396,7 @@ export class DiagnosticComputer {
 						// Validate each of the links to headers in the file
 						const fragmentLinks = links.filter(x => x.fragment);
 						if (fragmentLinks.length) {
-							const toc = await this.#tocProvider.get(resolvedHrefPath);
+							const toc = await this.#tocProvider.get(resolvedHrefPath, { includeHtmlIds: true });
 							if (token.isCancellationRequested) {
 								return;
 							}
@@ -407,7 +407,7 @@ export class DiagnosticComputer {
 									continue;
 								}
 
-								if (!(toc && tocLookupByLink(toc, link)) && !this.#isIgnoredLink(options, link.source.hrefPathText) && !this.#isIgnoredLink(options, link.source.hrefText)) {
+								if (!(toc && toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.fragment })) && !this.#isIgnoredLink(options, link.source.hrefPathText) && !this.#isIgnoredLink(options, link.source.hrefText)) {
 									const range = (link.source.hrefFragmentRange && modifyRange(link.source.hrefFragmentRange, translatePosition(link.source.hrefFragmentRange.start, { characterDelta: -1 }), undefined)) ?? link.source.hrefRange;
 									diagnostics.push({
 										code: DiagnosticCode.link_noSuchHeaderInFile,
@@ -667,6 +667,4 @@ export class DiagnosticsManager extends Disposable implements IPullDiagnosticsMa
 	}
 }
 
-function tocLookupByLink(toc: TableOfContents, link: { readonly source: MdLinkSource; readonly fragment: string; }) {
-	return link.source.isAngleBracketLink ? toc.lookupByHeading(link.fragment) : toc.lookupByFragment(link.fragment);
-}
+

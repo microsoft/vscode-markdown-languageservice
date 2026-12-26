@@ -1,8 +1,28 @@
 # Changelog
 
-## 0.5.0-alpha.12 — Unreleased
+## Unreleased
+- Fix Markdown references and rename targeting the wrong HTML attribute, and recognize unquoted HTML ids.
+- Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
+- Preserve fragments such as `#page=3` in Markdown file links without overwriting fragments that identify embedded documents.
+
+## 0.5.0 — June 9, 2026
+- Highlights from previous releases:
+	- HTML id support.
+	- Migration to esm.
+	- Smart selection for tables.
+	- Support updating links when copying text across files.
+	- Improved slugifier.
+- Support renames for html tag ids.
+
+## 0.5.0-alpha.13 — April 30, 2026
+- Switch package to esm.
+- Fixed image completions returning header suggestions.
+- Added support for using html ids for path completions and validation.
+
+## 0.5.0-alpha.12 — April 23, 2026
 - Improve support for line range links.
 - Added basic smart select for tables.
+- Fix resolving of angle bracket document links with spaces in fragment
 
 ## 0.5.0-alpha.11 — July 8, 2025
 - Fix completions for unicode headers.

@@ -5,19 +5,19 @@
 
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
-import { URI } from 'vscode-uri';
-import { getLsConfiguration } from '../config';
-import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks';
-import { MdReferencesProvider } from '../languageFeatures/references';
-import { MdTableOfContentsProvider } from '../tableOfContents';
-import { InMemoryDocument } from '../types/inMemoryDocument';
-import { comparePosition } from '../types/position';
-import { noopToken } from '../util/cancellation';
-import { IWorkspace } from '../workspace';
-import { createNewMarkdownEngine } from './engine';
-import { InMemoryWorkspace } from './inMemoryWorkspace';
-import { nulLogger } from './nulLogging';
-import { DisposableStore, joinLines, withStore, workspacePath, workspaceRoot } from './util';
+import { getLsConfiguration } from '../config.js';
+import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
+import { MdReferencesProvider } from '../languageFeatures/references.js';
+import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { InMemoryDocument } from '../types/inMemoryDocument.js';
+import { comparePosition } from '../types/position.js';
+import { noopToken } from '../util/cancellation.js';
+import { URI } from '../util/vscodeUri.js';
+import { IWorkspace } from '../workspace.js';
+import { createNewMarkdownEngine } from './engine.js';
+import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { nulLogger } from './nulLogging.js';
+import { DisposableStore, joinLines, withStore, workspacePath, workspaceRoot } from './util.js';
 
 
 async function getReferences(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position, workspace: IWorkspace) {
@@ -712,10 +712,10 @@ suite('References', () => {
 				];
 
 				// Trigger h1
-				assertReferencesEqual(await getReferences(store, doc, { line: 0, character: 10 }, workspace), ...firstHeaderLocations);
+				assertReferencesEqual(await getReferences(store, doc, { line: 0, character: 4 }, workspace), ...firstHeaderLocations);
 
 				// Trigger doc link to h1
-				assertReferencesEqual(await getReferences(store, doc, { line: 2, character: 10 }, workspace), ...firstHeaderLocations);
+				assertReferencesEqual(await getReferences(store, doc, { line: 2, character: 8 }, workspace), ...firstHeaderLocations);
 
 				// Trigger other link to h1
 				assertReferencesEqual(await getReferences(store, otherDoc, { line: 0, character: 12 }, workspace), ...firstHeaderLocations);
@@ -728,7 +728,7 @@ suite('References', () => {
 				];
 
 				// Trigger h2
-				assertReferencesEqual(await getReferences(store, doc, { line: 1, character: 10 }, workspace), ...secondHeaderLocations);
+				assertReferencesEqual(await getReferences(store, doc, { line: 1, character: 4 }, workspace), ...secondHeaderLocations);
 
 				// Trigger doc link to h2
 				assertReferencesEqual(await getReferences(store, doc, { line: 3, character: 10 }, workspace), ...secondHeaderLocations);
@@ -756,6 +756,84 @@ suite('References', () => {
 				{ uri, line: 0 },
 				{ uri, line: 2 },
 				{ uri, line: 3 },
+			);
+		}));
+
+		for (const [attribute, quote] of [['data-id', '"'], ['aria-id', '\''], ['custom:id', '"']]) {
+			for (const trigger of ['declaration', 'link']) {
+				test(`Should find the actual html id after ${attribute} from ${trigger}`, withStore(async (store) => {
+					const uri = workspacePath('doc.md');
+					const declaration = `<div ${attribute}=${quote}preview${quote} id=${quote}target${quote}></div>`;
+					const idStart = declaration.indexOf('target');
+					const doc = new InMemoryDocument(uri, joinLines(declaration, '', '[link](#target)'));
+					const workspace = store.add(new InMemoryWorkspace([doc]));
+					const position = trigger === 'declaration'
+						? lsp.Position.create(0, idStart + 1)
+						: lsp.Position.create(2, 9);
+					const refs = await getReferences(store, doc, position, workspace);
+					assertReferencesEqual(refs,
+						{ uri, line: 0, startCharacter: idStart, endCharacter: idStart + 6 },
+						{ uri, line: 2, startCharacter: 7, endCharacter: 14 });
+				}));
+			}
+
+			test(`Should not treat ${attribute} as the html id declaration`, withStore(async (store) => {
+				const uri = workspacePath('doc.md');
+				const declaration = `<div ${attribute}=${quote}preview${quote} id=${quote}target${quote}></div>`;
+				const doc = new InMemoryDocument(uri, joinLines(declaration, '', '[link](#target)'));
+				const workspace = store.add(new InMemoryWorkspace([doc]));
+				const refs = await getReferences(store, doc, lsp.Position.create(0, declaration.indexOf('preview') + 1), workspace);
+				assert.deepStrictEqual(refs, []);
+			}));
+		}
+
+		test('Should skip id-like text in quoted attributes and select the full raw id', withStore(async (store) => {
+			const uri = workspacePath('doc.md');
+			const declaration = `<span title='example id="a&#45;b"' id="a&#45;b"></span>`;
+			const doc = new InMemoryDocument(uri, joinLines(declaration, '', '[link](#a-b)'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const refs = await getReferences(store, doc, lsp.Position.create(2, 9), workspace);
+			const start = declaration.lastIndexOf('a&#45;b');
+			assertReferencesEqual(refs,
+				{ uri, line: 0, startCharacter: start, endCharacter: start + 'a&#45;b'.length },
+				{ uri, line: 2, startCharacter: 7, endCharacter: 11 });
+		}));
+
+		test('Should find references when triggered on html id declaration', withStore(async (store) => {
+			const uri = workspacePath('doc.md');
+			const doc = new InMemoryDocument(uri, joinLines(
+				`# header`,
+				``,
+				`<div id="some-id"></div>`,
+				``,
+				`[text](#some-id)`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			// Trigger inside the html id attribute value
+			const refs = await getReferences(store, doc, { line: 2, character: 12 }, workspace);
+			assertReferencesEqual(refs!,
+				{ uri, line: 2 },
+				{ uri, line: 4 },
+			);
+		}));
+
+		test('Should find references when triggered on link to html id', withStore(async (store) => {
+			const uri = workspacePath('doc.md');
+			const doc = new InMemoryDocument(uri, joinLines(
+				`# header`,
+				``,
+				`<div id="some-id"></div>`,
+				``,
+				`[text](#some-id)`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			// Trigger inside the link fragment
+			const refs = await getReferences(store, doc, { line: 4, character: 11 }, workspace);
+			assertReferencesEqual(refs!,
+				{ uri, line: 2 },
+				{ uri, line: 4 },
 			);
 		}));
 	});

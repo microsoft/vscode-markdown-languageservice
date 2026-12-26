@@ -1,14 +1,33 @@
 {
   "name": "vscode-markdown-languageservice",
   "description": "Markdown language service",
-  "version": "0.5.0-alpha.11",
+  "version": "0.5.0",
   "author": "Microsoft Corporation",
   "license": "MIT",
   "engines": {
-    "node": "*"
+    "node": "^24.23.0",
+    "npm": "^11.21.3"
   },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.23.0"
+    },
+    "packageManager": {
+      "name": "npm",
+      "version": "^11.21.3"
+    }
+  },
+  "type": "module",
   "main": "./out/index.js",
   "types": "./types/vscode-markdown-languageservice.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/vscode-markdown-languageservice.d.ts",
+      "import": "./out/index.js",
+      "default": "./out/index.js"
+    }
+  },
   "files": [
     "out/**/*.js",
     "!out/test/**/*.js",
@@ -16,7 +35,7 @@
   ],
   "dependencies": {
     "@vscode/l10n": "^0.0.18",
-    "node-html-parser": "^6.1.5",
+    "node-html-parser": "^9.0.22",
     "picomatch": "^2.3.1",
     "vscode-languageserver-protocol": "^3.17.1",
     "vscode-languageserver-textdocument": "^1.0.11",
@@ -25,19 +44,23 @@
   "devDependencies": {
     "@eslint/js": "^9.11.1",
     "@microsoft/api-extractor": "^7.31.2",
-    "@types/markdown-it": "^12.2.3",
+    "@types/markdown-it": "^14.1.2",
     "@types/mocha": "^9.1.1",
     "@types/node": "20.x",
     "@types/picomatch": "^2.3.0",
     "@typescript-eslint/eslint-plugin": "^8.44.0",
     "@typescript-eslint/parser": "^8.44.0",
     "eslint": "^9.36.0",
-    "github-slugger": "^2.0.0",
-    "markdown-it": "^13.0.1",
+    "markdown-it": "^14.2.0",
     "mkdirp": "^1.0.4",
     "mocha": "^10.0.0",
-    "source-map-support": "^0.5.21",
     "typescript": "^5.6.0"
+  },
+  "overrides": {
+    "serialize-javascript": "7.0.5"
+  },
+  "allowScripts": {
+    "fsevents@2.3.3": true
   },
   "scripts": {
     "api-extractor": "mkdirp etc && npx api-extractor run --local",
@@ -45,7 +68,7 @@
     "watch": "tsc -b tsconfig.json --watch",
     "lint": "eslint",
     "prepublishOnly": "npm run compile && npm run api-extractor",
-    "test": "mocha -r source-map-support/register 'out/test/**/*.test.js' --ui=tdd --timeout=2000 --exit"
+    "test": "mocha 'out/test/**/*.test.js' --ui=tdd --timeout=2000 --exit"
   },
   "repository": {
     "type": "git",

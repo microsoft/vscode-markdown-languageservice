@@ -5,16 +5,16 @@
 
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
-import { URI } from 'vscode-uri';
-import { MdSelectionRangeProvider } from '../languageFeatures/smartSelect';
-import { MdTableOfContentsProvider } from '../tableOfContents';
-import { InMemoryDocument } from '../types/inMemoryDocument';
-import { createNewMarkdownEngine } from './engine';
-import { InMemoryWorkspace } from './inMemoryWorkspace';
-import { nulLogger } from './nulLogging';
-import { CURSOR, getCursorPositions, joinLines } from './util';
-import { MdLinkProvider } from '../languageFeatures/documentLinks';
-import { getLsConfiguration } from '../config';
+import { getLsConfiguration } from '../config.js';
+import { MdLinkProvider } from '../languageFeatures/documentLinks.js';
+import { MdSelectionRangeProvider } from '../languageFeatures/smartSelect.js';
+import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { InMemoryDocument } from '../types/inMemoryDocument.js';
+import { URI } from '../util/vscodeUri.js';
+import { createNewMarkdownEngine } from './engine.js';
+import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { nulLogger } from './nulLogging.js';
+import { CURSOR, getCursorPositions, joinLines } from './util.js';
 
 
 const testFileName = URI.file('test.md');
@@ -76,6 +76,7 @@ suite('Smart select', () => {
 		));
 
 		assertNestedLineNumbersEqual(ranges![0],
+			[4, 4], // cell content
 			[4, 4], // cell
 			[4, 4], // row
 			[4, 5], // table body
@@ -609,6 +610,16 @@ suite('Smart select', () => {
 		assertNestedRangesEqual(ranges![0], [0, 29, 0, 47], [0, 9, 0, 47], [0, 8, 0, 48], [0, 2, 0, 48], [0, 0, 0, 50]);
 	});
 
+	test('Smart select of link title repeated in the label', async () => {
+		const ranges = await getSelectionRangesForDocument('a ["title"](file.md "title") b', [lsp.Position.create(0, 22)]);
+		assertNestedRangesEqual(ranges![0], [0, 20, 0, 27], [0, 12, 0, 27], [0, 11, 0, 28], [0, 2, 0, 28], [0, 0, 0, 30]);
+	});
+
+	test('Smart select of link title repeated in the destination', async () => {
+		const ranges = await getSelectionRangesForDocument('a [text](file"title".md "title") b', [lsp.Position.create(0, 26)]);
+		assertNestedRangesEqual(ranges![0], [0, 24, 0, 31], [0, 9, 0, 31], [0, 8, 0, 32], [0, 2, 0, 32], [0, 0, 0, 34]);
+	});
+
 	test('Smart select of link with title should have extra stop with just href', async () => {
 		const ranges = await getSelectionRangesForDocument(joinLines(
 			`a [text](https${CURSOR}://example.com "atitle") b`
@@ -760,6 +771,7 @@ suite('Smart select', () => {
 		));
 		// Cell "| 2$$CURSOR$$ " is at chars 4-19, row is full line (0-23), table body same as row, then full table
 		assertNestedRangesEqual(ranges![0],
+			[2, 5, 2, 18], // cell content (between pipes)
 			[2, 4, 2, 19], // cell containing "2" with cursor marker
 			[2, 0, 2, 23], // entire row
 			[0, 0, 2, 23], // entire table
@@ -774,6 +786,7 @@ suite('Smart select', () => {
 		));
 		// Cell "| $$CURSOR$$1 " is at chars 0-15, row at 0-23, table at 0-13 on lines 0-2
 		assertNestedRangesEqual(ranges![0],
+			[2, 1, 2, 14], // cell content (between pipes)
 			[2, 0, 2, 15], // first cell with cursor marker
 			[2, 0, 2, 23], // entire row
 			[0, 0, 2, 23], // entire table
@@ -788,6 +801,7 @@ suite('Smart select', () => {
 		));
 		// Cell "| 3$$CURSOR$$ |" is at chars 8-23, row is 0-23, then table
 		assertNestedRangesEqual(ranges![0],
+			[2, 9, 2, 22], // cell content (between pipes)
 			[2, 8, 2, 23], // last cell with cursor marker
 			[2, 0, 2, 23], // entire row
 			[0, 0, 2, 23], // entire table
@@ -802,6 +816,7 @@ suite('Smart select', () => {
 		));
 		// First cell in header: "| a$$CURSOR$$ " at 0-15, header row at 0-23, then table
 		assertNestedRangesEqual(ranges![0],
+			[0, 1, 0, 14], // cell content (between pipes)
 			[0, 0, 0, 15], // first cell with cursor marker
 			[0, 0, 0, 23], // header row
 			[0, 0, 2, 13], // entire table
@@ -817,6 +832,7 @@ suite('Smart select', () => {
 		));
 		// Cell "| 4$$CURSOR$$ |" at chars 4-19, row at 0-19, body rows 2-3, table lines 0-3
 		assertNestedRangesEqual(ranges![0],
+			[3, 5, 3, 18], // cell content (between pipes)
 			[3, 4, 3, 19], // cell with cursor marker
 			[3, 0, 3, 19], // row
 			[2, 0, 3, 19], // table body (lines 2-3)
@@ -838,6 +854,7 @@ suite('Smart select', () => {
 		));
 		// Cell at chars 0-18 (with cursor), row at 0-25, body rows 4-6, table lines 2-6
 		assertNestedRangesEqual(ranges![0],
+			[5, 1, 5, 17], // cell content (between pipes)
 			[5, 0, 5, 18], // cell "| c$$CURSOR$$    "
 			[5, 0, 5, 25], // row
 			[4, 0, 6, 15], // table body
@@ -857,6 +874,7 @@ suite('Smart select', () => {
 		));
 		// Cell "| 1$$CURSOR$$ " at chars 4-19 (after 4-space indent), row at 4-23
 		assertNestedRangesEqual(ranges![0],
+			[4, 5, 4, 18], // cell content (between pipes)
 			[4, 4, 4, 19], // cell with cursor marker (starting at pipe after indent)
 			[4, 4, 4, 23], // entire row (starting after indent)
 			[2, 0, 4, 23], // table block
@@ -879,6 +897,7 @@ suite('Smart select', () => {
 		assertNestedRangesEqual(ranges![0],
 			[0, 8, 0, 22], // bold content (inside **)
 			[0, 6, 0, 24], // bold with **
+			[0, 5, 0, 25], // cell content (between pipes)
 			[0, 4, 0, 26], // cell
 			[0, 0, 0, 26], // header row
 			[0, 0, 2, 9], // entire table
@@ -900,6 +919,7 @@ suite('Smart select', () => {
 		assertNestedRangesEqual(ranges![0],
 			[0, 7, 0, 21], // code content (inside backticks)
 			[0, 6, 0, 22], // code with backticks
+			[0, 5, 0, 23], // cell content (between pipes)
 			[0, 4, 0, 24], // cell
 			[0, 0, 0, 24], // header row
 			[0, 0, 2, 9], // entire table
@@ -921,8 +941,8 @@ function assertNestedRangesEqual(range: lsp.SelectionRange, ...expectedRanges: [
 	assert.strictEqual(lineage.length, expectedRanges.length, `expected depth: ${expectedRanges.length}, but was length: ${lineage.length}. Values: ${getValues(lineage)}`);
 	for (let i = 0; i < lineage.length; i++) {
 		assertLineNumbersEqual(lineage[i], expectedRanges[i][0], expectedRanges[i][2], `parent at a depth of ${i}. Expected: ${expectedRanges[i][0]} but was ${lineage[i].range.start.line}`);
-		assert(lineage[i].range.start.character === expectedRanges[i][1], `parent at a depth of ${i} on start char. Expected: ${expectedRanges[i][1]} but was ${lineage[i].range.start.character}`);
-		assert(lineage[i].range.end.character === expectedRanges[i][3], `parent at a depth of ${i} on end char. Expected: ${expectedRanges[i][3]} but was ${lineage[i].range.end.character}`);
+		assert.ok(lineage[i].range.start.character === expectedRanges[i][1], `parent at a depth of ${i} on start char. Expected: ${expectedRanges[i][1]} but was ${lineage[i].range.start.character}`);
+		assert.ok(lineage[i].range.end.character === expectedRanges[i][3], `parent at a depth of ${i} on end char. Expected: ${expectedRanges[i][3]} but was ${lineage[i].range.end.character}`);
 	}
 }
 

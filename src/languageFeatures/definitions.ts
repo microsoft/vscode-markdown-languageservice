@@ -3,13 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import * as lsp from 'vscode-languageserver-protocol';
-import { LsConfiguration } from '../config';
-import { MdTableOfContentsProvider } from '../tableOfContents';
-import { HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink';
-import { rangeContains } from '../types/range';
-import { ITextDocument } from '../types/textDocument';
-import { IWorkspace, statLinkToMarkdownFile } from '../workspace';
-import { MdWorkspaceInfoCache } from '../workspaceCache';
+import { LsConfiguration } from '../config.js';
+import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { rangeContains } from '../types/range.js';
+import { ITextDocument } from '../types/textDocument.js';
+import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
+import { MdWorkspaceInfoCache } from '../workspaceCache.js';
 
 export class MdDefinitionProvider {
 
@@ -36,9 +36,9 @@ export class MdDefinitionProvider {
 			return [];
 		}
 
-		const header = toc.entries.find(entry => entry.line === position.line);
-		if (header) {
-			return header.headerLocation;
+		const entryAtPosition = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
+		if (entryAtPosition) {
+			return entryAtPosition.declarationLocation;
 		}
 
 		return this.#getDefinitionOfLinkAtPosition(document, position, token);
@@ -74,7 +74,7 @@ export class MdDefinitionProvider {
 		}
 
 		const toc = await this.#tocProvider.get(resolvedResource);
-		return toc?.lookupByFragment(sourceLink.href.fragment)?.headerLocation;
+		return toc?.lookupByFragment(sourceLink.href.fragment)?.declarationLocation;
 	}
 
 	#getDefinitionOfRef(ref: string, allLinksInFile: readonly MdLink[]) {

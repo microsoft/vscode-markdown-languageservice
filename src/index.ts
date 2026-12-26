@@ -12,7 +12,7 @@ import { MdDefinitionProvider } from './languageFeatures/definitions.js';
 import { DiagnosticComputer, DiagnosticOptions, DiagnosticsManager, IPullDiagnosticsManager } from './languageFeatures/diagnostics.js';
 import { MdDocumentHighlightProvider } from './languageFeatures/documentHighlights.js';
 import { createWorkspaceLinkCache, MdLinkProvider, ResolvedDocumentLinkTarget } from './languageFeatures/documentLinks.js';
-import { MdDocumentSymbolProvider } from './languageFeatures/documentSymbols.js';
+import { MdDocumentSymbol, MdDocumentSymbolProvider } from './languageFeatures/documentSymbols.js';
 import { FileRename, MdFileRenameProvider } from './languageFeatures/fileRename.js';
 import { MdFoldingProvider } from './languageFeatures/folding.js';
 import { MdHoverProvider } from './languageFeatures/hover.js';
@@ -22,7 +22,7 @@ import { MdReferencesProvider } from './languageFeatures/references.js';
 import { MdRenameProvider } from './languageFeatures/rename.js';
 import { MdSelectionRangeProvider } from './languageFeatures/smartSelect.js';
 import { MdUpdatePastedLinksProvider } from './languageFeatures/updatePastedLinks.js';
-import { MdWorkspaceSymbolProvider } from './languageFeatures/workspaceSymbols.js';
+import { MdWorkspaceSymbol, MdWorkspaceSymbolProvider } from './languageFeatures/workspaceSymbols.js';
 import { ILogger } from './logging.js';
 import { IMdParser } from './parser.js';
 import { MdTableOfContentsProvider } from './tableOfContents.js';
@@ -32,9 +32,11 @@ import { isWorkspaceWithFileWatching, IWorkspace } from './workspace.js';
 export { LsConfiguration, PreferredMdPathExtensionStyle } from './config.js';
 export { DiagnosticCode, DiagnosticLevel, DiagnosticOptions, IPullDiagnosticsManager } from './languageFeatures/diagnostics.js';
 export { ResolvedDocumentLinkTarget } from './languageFeatures/documentLinks.js';
+export { MdDocumentSymbol } from './languageFeatures/documentSymbols.js';
 export { FileRename } from './languageFeatures/fileRename.js';
 export { IncludeWorkspaceHeaderCompletions, PathCompletionOptions as MdPathCompletionOptions } from './languageFeatures/pathCompletions.js';
 export { RenameNotSupportedAtLocationError } from './languageFeatures/rename.js';
+export { MdWorkspaceSymbol } from './languageFeatures/workspaceSymbols.js';
 export { ILogger, LogLevel } from './logging.js';
 export { IMdParser, Token } from './parser.js';
 export { githubSlugifier, ISlug, ISlugifier } from './slugify.js';
@@ -77,7 +79,7 @@ export interface IMdLanguageService {
 	 *
 	 * @returns The headers and optionally also the link definitions in the file
 	 */
-	getDocumentSymbols(document: ITextDocument, options: { readonly includeLinkDefinitions?: boolean }, token: lsp.CancellationToken): Promise<lsp.DocumentSymbol[]>;
+	getDocumentSymbols(document: ITextDocument, options: { readonly includeLinkDefinitions?: boolean }, token: lsp.CancellationToken): Promise<MdDocumentSymbol[]>;
 
 	/**
 	 * Get the folding ranges of a markdown file.
@@ -100,7 +102,7 @@ export interface IMdLanguageService {
 	 *
 	 * Returns all headers in the workspace.
 	 */
-	getWorkspaceSymbols(query: string, token: lsp.CancellationToken): Promise<lsp.WorkspaceSymbol[]>;
+	getWorkspaceSymbols(query: string, token: lsp.CancellationToken): Promise<MdWorkspaceSymbol[]>;
 
 	/**
 	 * Get completions items at a given position in a markdown file.

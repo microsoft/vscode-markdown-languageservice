@@ -5,17 +5,17 @@
   "author": "Microsoft Corporation",
   "license": "MIT",
   "engines": {
-    "node": "^24.23.0",
-    "npm": "^11.21.3"
+    "node": ">=24.23.0",
+    "npm": ">=11.21.3"
   },
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "^24.23.0"
+      "version": ">=24.23.0"
     },
     "packageManager": {
       "name": "npm",
-      "version": "^11.21.3"
+      "version": ">=11.21.3"
     }
   },
   "type": "module",

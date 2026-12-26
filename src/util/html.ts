@@ -2,7 +2,9 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { HTMLElement } from 'node-html-parser';
+import type { HTMLElement } from 'node-html-parser';
+import { Range } from 'vscode-languageserver-protocol';
+import type { ITextDocument } from '../types/textDocument.js';
 
 /**
  * Map of html tags to attributes that contain links.
@@ -14,32 +16,49 @@ export const htmlTagPathAttrs = new Map([
 	['A', ['href']],
 ]);
 
+// Consume whole attributes so that names inside quoted values are never matched.
+const htmlAttributePattern = /([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+)))?/dg;
+
+function* getHtmlAttributes(node: HTMLElement) {
+	// node-html-parser omits '<', the tag name and one whitespace character from rawAttrs.
+	const offset = node.range[0] + node.rawTagName.length + 2;
+	for (const match of node.rawAttrs.matchAll(htmlAttributePattern)) {
+		const value = match.indices?.[2] ?? match.indices?.[3] ?? match.indices?.[4];
+		if (!value) {
+			continue;
+		}
+		const name = match[1];
+		const raw = node.rawAttrs.slice(...value);
+		if (raw === node.rawAttributes[name]) {
+			yield { name, raw, start: offset + value[0], quoted: match[4] === undefined };
+		}
+	}
+}
+
+export function getHtmlAttributeValueRange(document: ITextDocument, node: HTMLElement, name: string): Range | undefined {
+	for (const attr of getHtmlAttributes(node)) {
+		if (attr.name === name) {
+			return Range.create(document.positionAt(attr.start), document.positionAt(attr.start + attr.raw.length));
+		}
+	}
+	return undefined;
+}
+
 export function* getHtmlLinkAttributes(node: HTMLElement) {
 	const names = htmlTagPathAttrs.get(node.tagName);
 	if (!names) {
 		return;
 	}
 
-	// Scan complete attributes, including non-link values that may contain text like src="...".
-	const attributes = /([^\s=/"'<>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"']+))?/g;
-	// rawAttrs omits '<', the tag name and the first separator.
-	const attributesStart = node.range[0] + node.rawTagName.length + 2;
 	const seen = new Set<string>();
-	for (const match of node.rawAttrs.matchAll(attributes)) {
-		const name = match[1].toLowerCase();
-		const value = match[2];
-		if (!names.includes(name) || !value || seen.has(name)) {
+	for (const { name, raw, start, quoted } of getHtmlAttributes(node)) {
+		const key = name.toLowerCase();
+		if (!names.includes(key) || !raw || seen.has(key)) {
 			continue;
 		}
-		const quoted = value.startsWith('"') || value.startsWith('\'');
-		const raw = quoted ? value.slice(1, -1) : value;
-		if (!raw || raw !== node.rawAttributes[match[1]]) {
-			continue;
-		}
-		seen.add(name);
+		seen.add(key);
 		if (quoted) {
-			const start = attributesStart + match.index + match[0].length - value.length + 1;
-			yield { start, raw, href: raw.includes('&') ? node.attributes[match[1]] : raw };
+			yield { start, raw, href: raw.includes('&') ? node.attributes[name] : raw };
 		}
 	}
 }

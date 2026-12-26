@@ -822,6 +822,16 @@ suite('Diagnostic Computer — HTML id anchors', () => {
 		assertDiagnosticsEqual(diagnostics, []);
 	}));
 
+	test('Should recognize an unquoted HTML id after a quoted data-id', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`<div data-id="preview" id=target></div>`,
+			``,
+			`[link](#target)`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
+	}));
+
 	test('Should still generate diagnostic for link to non-existent fragment even with HTML ids present', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`<div id="my-target"></div>`,

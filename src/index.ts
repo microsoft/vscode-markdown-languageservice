@@ -12,7 +12,7 @@ import { MdDefinitionProvider } from './languageFeatures/definitions';
 import { DiagnosticComputer, DiagnosticOptions, DiagnosticsManager, IPullDiagnosticsManager } from './languageFeatures/diagnostics';
 import { MdDocumentHighlightProvider } from './languageFeatures/documentHighlights';
 import { createWorkspaceLinkCache, MdLinkProvider, ResolvedDocumentLinkTarget } from './languageFeatures/documentLinks';
-import { MdDocumentSymbolProvider } from './languageFeatures/documentSymbols';
+import { MdDocumentSymbol, MdDocumentSymbolProvider } from './languageFeatures/documentSymbols';
 import { FileRename, MdFileRenameProvider } from './languageFeatures/fileRename';
 import { MdFoldingProvider } from './languageFeatures/folding';
 import { MdHoverProvider } from './languageFeatures/hover';
@@ -22,7 +22,7 @@ import { MdReferencesProvider } from './languageFeatures/references';
 import { MdRenameProvider } from './languageFeatures/rename';
 import { MdSelectionRangeProvider } from './languageFeatures/smartSelect';
 import { MdUpdatePastedLinksProvider } from './languageFeatures/updatePastedLinks';
-import { MdWorkspaceSymbolProvider } from './languageFeatures/workspaceSymbols';
+import { MdWorkspaceSymbol, MdWorkspaceSymbolProvider } from './languageFeatures/workspaceSymbols';
 import { ILogger } from './logging';
 import { IMdParser } from './parser';
 import { MdTableOfContentsProvider } from './tableOfContents';
@@ -32,9 +32,11 @@ import { isWorkspaceWithFileWatching, IWorkspace } from './workspace';
 export { LsConfiguration, PreferredMdPathExtensionStyle } from './config';
 export { DiagnosticCode, DiagnosticLevel, DiagnosticOptions, IPullDiagnosticsManager } from './languageFeatures/diagnostics';
 export { ResolvedDocumentLinkTarget } from './languageFeatures/documentLinks';
+export { MdDocumentSymbol } from './languageFeatures/documentSymbols';
 export { FileRename } from './languageFeatures/fileRename';
 export { IncludeWorkspaceHeaderCompletions, PathCompletionOptions as MdPathCompletionOptions } from './languageFeatures/pathCompletions';
 export { RenameNotSupportedAtLocationError } from './languageFeatures/rename';
+export { MdWorkspaceSymbol } from './languageFeatures/workspaceSymbols';
 export { ILogger, LogLevel } from './logging';
 export { IMdParser, Token } from './parser';
 export { githubSlugifier, ISlug, ISlugifier } from './slugify';
@@ -77,7 +79,7 @@ export interface IMdLanguageService {
 	 *
 	 * @returns The headers and optionally also the link definitions in the file
 	 */
-	getDocumentSymbols(document: ITextDocument, options: { readonly includeLinkDefinitions?: boolean }, token: lsp.CancellationToken): Promise<lsp.DocumentSymbol[]>;
+	getDocumentSymbols(document: ITextDocument, options: { readonly includeLinkDefinitions?: boolean }, token: lsp.CancellationToken): Promise<MdDocumentSymbol[]>;
 
 	/**
 	 * Get the folding ranges of a markdown file.
@@ -100,7 +102,7 @@ export interface IMdLanguageService {
 	 *
 	 * Returns all headers in the workspace.
 	 */
-	getWorkspaceSymbols(query: string, token: lsp.CancellationToken): Promise<lsp.WorkspaceSymbol[]>;
+	getWorkspaceSymbols(query: string, token: lsp.CancellationToken): Promise<MdWorkspaceSymbol[]>;
 
 	/**
 	 * Get completions items at a given position in a markdown file.

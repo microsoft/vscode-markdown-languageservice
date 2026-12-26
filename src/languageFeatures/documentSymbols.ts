@@ -11,10 +11,16 @@ import { isBefore } from '../types/position';
 import { ITextDocument } from '../types/textDocument';
 import { MdLinkProvider } from './documentLinks';
 
+export interface MdDocumentSymbol extends lsp.DocumentSymbol {
+	/** The original heading level (1–6), omitted for link definitions. */
+	readonly headingLevel?: number;
+	children?: MdDocumentSymbol[];
+}
+
 interface MarkdownSymbol {
 	readonly level: number;
 	readonly parent: MarkdownSymbol | undefined;
-	readonly children: lsp.DocumentSymbol[];
+	readonly children: MdDocumentSymbol[];
 	readonly range: lsp.Range;
 }
 
@@ -38,7 +44,7 @@ export class MdDocumentSymbolProvider {
 		this.#logger = logger;
 	}
 
-	public async provideDocumentSymbols(document: ITextDocument, options: ProvideDocumentSymbolOptions, token: lsp.CancellationToken): Promise<lsp.DocumentSymbol[]> {
+	public async provideDocumentSymbols(document: ITextDocument, options: ProvideDocumentSymbolOptions, token: lsp.CancellationToken): Promise<MdDocumentSymbol[]> {
 		this.#logger.log(LogLevel.Debug, 'DocumentSymbolProvider.provideDocumentSymbols', { document: document.uri, version: document.version });
 
 		const linkSymbols = await (options.includeLinkDefinitions ? this.#provideLinkDefinitionSymbols(document, token) : []);
@@ -54,7 +60,7 @@ export class MdDocumentSymbolProvider {
 		return this.#toSymbolTree(document, linkSymbols, toc);
 	}
 
-	#toSymbolTree(document: ITextDocument, linkSymbols: readonly lsp.DocumentSymbol[], toc: TableOfContents): lsp.DocumentSymbol[] {
+	#toSymbolTree(document: ITextDocument, linkSymbols: readonly MdDocumentSymbol[], toc: TableOfContents): MdDocumentSymbol[] {
 		const root: MarkdownSymbol = {
 			level: -Infinity,
 			children: [],
@@ -68,7 +74,7 @@ export class MdDocumentSymbolProvider {
 		return root.children;
 	}
 
-	async #provideLinkDefinitionSymbols(document: ITextDocument, token: lsp.CancellationToken): Promise<lsp.DocumentSymbol[]> {
+	async #provideLinkDefinitionSymbols(document: ITextDocument, token: lsp.CancellationToken): Promise<MdDocumentSymbol[]> {
 		const { links } = await this.#linkProvider.getLinks(document);
 		if (token.isCancellationRequested) {
 			return [];
@@ -76,10 +82,10 @@ export class MdDocumentSymbolProvider {
 
 		return links
 			.filter(link => link.kind === MdLinkKind.Definition)
-			.map((link): lsp.DocumentSymbol => this.#definitionToDocumentSymbol(link as MdLinkDefinition));
+			.map((link): MdDocumentSymbol => this.#definitionToDocumentSymbol(link as MdLinkDefinition));
 	}
 
-	#definitionToDocumentSymbol(def: MdLinkDefinition): lsp.DocumentSymbol {
+	#definitionToDocumentSymbol(def: MdLinkDefinition): MdDocumentSymbol {
 		return {
 			kind: lsp.SymbolKind.Constant,
 			name: `[${def.ref.text}]`,
@@ -88,7 +94,7 @@ export class MdDocumentSymbolProvider {
 		};
 	}
 
-	#buildTocSymbolTree(root: MarkdownSymbol, entries: readonly TocEntry[], additionalSymbols: lsp.DocumentSymbol[]): void {
+	#buildTocSymbolTree(root: MarkdownSymbol, entries: readonly TocEntry[], additionalSymbols: MdDocumentSymbol[]): void {
 		let parent: MarkdownSymbol | undefined = root;
 		for (const entry of entries) {
 			while (additionalSymbols.length && isBefore(additionalSymbols[0].range.end, entry.sectionLocation.range.start)) {
@@ -112,9 +118,10 @@ export class MdDocumentSymbolProvider {
 		}
 	}
 
-	#tocToDocumentSymbol(entry: TocEntry): lsp.DocumentSymbol {
+	#tocToDocumentSymbol(entry: TocEntry): MdDocumentSymbol {
 		return {
-			name: entry.text,
+			name: entry.text || '#'.repeat(entry.level),
+			headingLevel: entry.level,
 			kind: lsp.SymbolKind.String,
 			range: entry.sectionLocation.range,
 			selectionRange: entry.sectionLocation.range

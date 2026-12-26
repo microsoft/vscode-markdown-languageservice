@@ -255,7 +255,7 @@ export class MdLinkComputer {
 		for (const match of text.matchAll(linkPattern)) {
 			const linkTextIncludingBrackets = match[1];
 			const matchLinkData = createMdLink(document, linkTextIncludingBrackets, match[2], match[3], match.index ?? 0, match[0], match.groups?.['title'], this.#workspace);
-			if (matchLinkData && !noLinkRanges.contains(matchLinkData.source.hrefRange.start)) {
+			if (matchLinkData && !noLinkRanges.contains(matchLinkData.source.range.start) && !noLinkRanges.contains(matchLinkData.source.hrefRange.start)) {
 				yield matchLinkData;
 
 				// Also check for images in link text
@@ -264,7 +264,7 @@ export class MdLinkComputer {
 					const startOffset = (match.index ?? 0) + 1;
 					for (const innerMatch of linkText.matchAll(linkPattern)) {
 						const innerData = createMdLink(document, innerMatch[1], innerMatch[2], innerMatch[3], startOffset + (innerMatch.index ?? 0), innerMatch[0], innerMatch.groups?.['title'], this.#workspace);
-						if (innerData) {
+						if (innerData && !noLinkRanges.contains(innerData.source.range.start) && !noLinkRanges.contains(innerData.source.hrefRange.start)) {
 							yield innerData;
 						}
 					}

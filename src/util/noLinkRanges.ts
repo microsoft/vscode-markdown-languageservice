@@ -5,11 +5,11 @@
 
 import * as lsp from 'vscode-languageserver-protocol';
 import { Token } from '../parser.js';
+import { isBefore } from '../types/position.js';
 import { rangeContains } from '../types/range.js';
 import { ITextDocument } from '../types/textDocument.js';
 
 const inlineCodePattern = /(?<!`)(`+)((?:.+?|.*?(?:(?:\r?\n).+?)*?)(?:\r?\n)?\1)(?!`)/gm;
-const htmlCommentPattern = /<!--[\s\S]*?-->/g;
 
 class InlineRanges {
 
@@ -61,10 +61,28 @@ export class NoLinkRanges {
 			const startPosition = document.positionAt(startOffset);
 			inlineRanges.add(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
 		}
-		for (const match of text.matchAll(htmlCommentPattern)) {
-			const startOffset = match.index ?? 0;
-			const startPosition = document.positionAt(startOffset);
-			inlineRanges.add(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
+		// Inline HTML cannot cross a paragraph boundary. Ignore escaped openers
+		// and openers in code, without consuming a later valid comment.
+		const openers = /<!--/g;
+		for (let match = openers.exec(text); match; match = openers.exec(text)) {
+			const startOffset = match.index;
+			const start = document.positionAt(startOffset);
+			let backslashes = 0;
+			for (let i = startOffset - 1; i >= 0 && text[i] === '\\'; i--) {
+				backslashes++;
+			}
+			if (backslashes % 2 || multiline.some(({ range }) => start.line >= range[0] && start.line < range[1]) ||
+				inlineRanges.get(start.line).some(range => rangeContains(range, start) && isBefore(start, range.end))) {
+				continue;
+			}
+			const tail = text.slice(openers.lastIndex);
+			const end = /-->|\r?\n[ \t]*\r?\n/.exec(tail);
+			if (!end || end[0] !== '-->') {
+				continue;
+			}
+			const endOffset = openers.lastIndex + end.index + end[0].length;
+			inlineRanges.add(lsp.Range.create(start, document.positionAt(endOffset)));
+			openers.lastIndex = endOffset;
 		}
 
 		return new NoLinkRanges(multiline, inlineRanges);
@@ -84,7 +102,7 @@ export class NoLinkRanges {
 
 	contains(position: lsp.Position, excludeType = ''): boolean {
 		return this.multiline.some(({ type, range }) => type !== excludeType && position.line >= range[0] && position.line < range[1]) ||
-			!!this.inline.get(position.line)?.some(inlineRange => rangeContains(inlineRange, position));
+			!!this.inline.get(position.line)?.some(inlineRange => rangeContains(inlineRange, position) && isBefore(position, inlineRange.end));
 	}
 
 	concatInline(inlineRanges: Iterable<lsp.Range>): NoLinkRanges {

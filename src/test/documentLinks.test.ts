@@ -481,6 +481,21 @@ suite('Link computer', () => {
 		assertLinksEqual(links, []);
 	});
 
+	test('Should respect inline comment boundaries and Markdown escapes', async () => {
+		const cases = [
+			[joinLines('text <!-- not closed', '', '[visible](./visible.md)', '', '<!-- other -->'), ['./visible.md']],
+			['`<!--` [visible](./visible.md) <!-- hidden [x](./hidden.md) -->', ['./visible.md']],
+			['\\<!-- [visible](./visible.md) --> <!-- [hidden](./hidden.md) -->', ['./visible.md']],
+			['text <!--c--><https://example.com>', ['https://example.com']],
+			['text <!-- [oops -->](./hidden.md)', []],
+			['[visible <!-- ![hidden](./hidden.md) -->](./outer.md)', ['./outer.md']],
+		] as const;
+		for (const [input, expected] of cases) {
+			const links = await getLinksForText(input);
+			assert.deepStrictEqual(links.map(link => link.source.hrefText), expected, input);
+		}
+	});
+
 	test('Should not mark checkboxes as links', async () => {
 		const links = await getLinksForText(joinLines(
 			'- [x]',

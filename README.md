@@ -159,7 +159,7 @@ See [example.mjs](./example.mjs) for complete, minimal example of using the lang
 If you're interested in contributing
 
 1. Clone this repo
-1. Install Node.js 24.23.0 and npm 11.21.3
+1. Install Node.js 24.23.0 or newer and npm 11.21.3 or newer
 1. Install dependencies using `npm ci`
 1. Start compilation using `npm run watch`
 

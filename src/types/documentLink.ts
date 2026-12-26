@@ -51,7 +51,7 @@ export interface MdLinkSource {
 	readonly targetRange: lsp.Range;
 
 	/**
-	 * The original text of the link destination in code.
+	 * The link destination, with character references decoded for HTML attributes.
 	 *
 	 * For `[boris](/cat.md#siberian "title")` this would be `/cat.md#siberian`
 	 *
@@ -65,6 +65,12 @@ export interface MdLinkSource {
 	 */
 	readonly hrefPathText: string;
 
+	/** The source range of the path, excluding the fragment separator. */
+	readonly hrefPathRange: lsp.Range;
+
+	/** HTML attributes may spell '#' as a character reference. */
+	readonly htmlAttribute?: { readonly fragmentSeparator: string };
+
 	/**
 	 * The range of the path in this link.
 	 *
@@ -77,7 +83,7 @@ export interface MdLinkSource {
 	/**
 	 * The range of the fragment within the path.
 	 *
-	 * For `[boris](/cat.md#siberian "title")` this would be the range of `#siberian`
+	 * For `[boris](/cat.md#siberian "title")` this would be the range of `siberian`
 	 */
 	readonly hrefFragmentRange: lsp.Range | undefined;
 
@@ -110,6 +116,9 @@ export interface MdInlineLink<HrefType = LinkHref> {
 
 export interface MdLinkDefinition {
 	readonly kind: MdLinkKind.Definition;
+	/** Loose definitions remain navigable, but cleanup must not delete rendered paragraph text. */
+	readonly isInParagraph: boolean;
+	readonly container: 'list' | 'blockquote' | undefined;
 	readonly source: MdLinkSource;
 	readonly ref: {
 		readonly range: lsp.Range;
@@ -152,38 +161,46 @@ export class LinkDefinitionSet implements Iterable<MdLinkDefinition> {
 	}
 }
 
-/**
- * A store of link reference names.
- *
- * Correctly normalizes reference names.
- */
+function normalizeRefName(ref: string): string {
+	// CommonMark folds case and collapses spaces, tabs and line endings, but does not compose Unicode accents.
+	const label = ref.replace(/[ \t\r\n]+/g, ' ').replace(/^ | $/g, '');
+
+	// Lower then upper handles expansions such as sharp S to SS. Dotless i must stay distinct from I.
+	const lower = label.toLowerCase();
+	return lower.includes('\u0131')
+		? lower.replace(/[^\u0131]+/gu, part => part.toUpperCase())
+		: lower.toUpperCase();
+}
+
+export function* getReferenceLabelMatches(links: Iterable<MdLink>, ref: string): Iterable<{ link: MdLink; range: lsp.Range }> {
+	const key = normalizeRefName(ref);
+	for (const link of links) {
+		if (link.kind === MdLinkKind.Definition) {
+			if (normalizeRefName(link.ref.text) === key) {
+				yield { link, range: link.ref.range };
+			}
+		} else if (link.href.kind === HrefKind.Reference && normalizeRefName(link.href.ref) === key) {
+			yield { link, range: link.source.hrefRange };
+		}
+	}
+}
+
 export class ReferenceLinkMap<T> {
 	readonly #map = new Map</* normalized ref */ string, T>();
 
 	public set(ref: string, link: T) {
-		this.#map.set(this.#normalizeRefName(ref), link);
+		this.#map.set(normalizeRefName(ref), link);
 	}
 
 	public lookup(ref: string): T | undefined {
-		return this.#map.get(this.#normalizeRefName(ref));
+		return this.#map.get(normalizeRefName(ref));
 	}
 
 	public has(ref: string): boolean {
-		return this.#map.has(this.#normalizeRefName(ref));
+		return this.#map.has(normalizeRefName(ref));
 	}
 
 	public [Symbol.iterator](): Iterator<T> {
 		return this.#map.values();
-	}
-
-	#normalizeRefName(ref: string): string {
-		// CommonMark folds case and collapses spaces, tabs and line endings, but does not compose Unicode accents.
-		const label = ref.replace(/[ \t\r\n]+/g, ' ').replace(/^ | $/g, '');
-
-		// Lower then upper handles expansions such as sharp S to SS. Dotless i must stay distinct from I.
-		const lower = label.toLowerCase();
-		return lower.includes('\u0131')
-			? lower.replace(/[^\u0131]+/gu, part => part.toUpperCase())
-			: lower.toUpperCase();
 	}
 }

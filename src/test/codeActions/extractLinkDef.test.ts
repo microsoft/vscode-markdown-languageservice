@@ -300,6 +300,19 @@ suite('Extract link definition code action', () => {
 		));
 	}));
 
+	test('Extract should replace a bracketed destination once and leave HTML attributes alone', withStore(async (store) => {
+		const html = '<a href = "https://example.com">more</a>';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[text](<https://example.com>)', '', html,
+		));
+		for (const character of [2, 12]) {
+			const actions = await getActions(store, doc, { line: 0, character });
+			assertActiveActionCount(actions, 1);
+			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[text][def]', '', html, '', '[def]: <https://example.com>'));
+		}
+		assertActiveActionCount(await getActions(store, doc, { line: 2, character: 15 }), 0);
+	}));
+
 	test('Extract should extract entire autolink', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`Lorem <https://daringfireball.net/projects/markdown> dolor`,

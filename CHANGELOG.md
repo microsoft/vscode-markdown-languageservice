@@ -4,6 +4,19 @@
 - Fix Markdown references and rename targeting the wrong HTML attribute, and recognize unquoted HTML ids.
 - Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
 - Preserve fragments such as `#page=3` in Markdown file links without overwriting fragments that identify embedded documents.
+- Recognize external URI schemes with digits, `+`, `.` and `-` while keeping Windows drive paths and renamed files with scheme-like names local.
+- Avoid duplicate links and overlapping edits inside Markdown destinations, titles and reference definitions.
+- Keep text inside multiline link and image labels intact when updating pasted links.
+- Use the actual quoted HTML attribute for links, smart selection, renames and file moves, preserving encoded fragments.
+- Show complete reference link definitions on hover, including multiline destinations and titles.
+- Match reference labels consistently across navigation, highlights and rename when case or surrounding whitespace differs.
+- Preserve link destinations, titles, and duplicate order when organizing definitions. Match used labels by the same rules as reference navigation.
+- Avoid stack overflows when organizing thousands of scattered link definitions.
+- Preserve rendered links, headings, tables and list markers when organizing or removing definitions.
+- Skip link detection in front matter identified by the Markdown parser.
+- Apply `ignoreLinks` patterns to missing reference labels and treat a leading `!` literally.
+- Preserve link targets, angle brackets and titles when pasting Markdown references and rebasing Markdown and HTML links.
+- Switch pending workspace cache reads to the latest document without waiting for superseded computations to finish.
 
 ## 0.5.0 — June 9, 2026
 - Highlights from previous releases:

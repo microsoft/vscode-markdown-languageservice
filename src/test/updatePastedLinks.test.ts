@@ -93,6 +93,130 @@ suite('Update pasted links', () => {
 		assert.strictEqual(resultDocText, joinLines('![](sub/img.png "title")'));
 	}));
 
+	test('Should encode rebased path segments without changing queries, fragments or titles', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('a b/close)dir/hash#dir/query?dir/percent%20dir/doc.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = '[link](img%201.png?size=2#part%201 "title") [next](<other.md#>)';
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+
+		const prefix = 'a%20b/close%29dir/hash%23dir/query%3Fdir/percent%2520dir/';
+		assert.strictEqual(result, `[link](${prefix}img%201.png?size=2#part%201 "title") [next](<${prefix}other.md#>)`);
+	}));
+
+	test('Should preserve Markdown escapes and character references in pasted destinations', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('new dir/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = String.raw`[a](file\_name.md) [b](x\(1\).png) [c](<a\<b\>.png>) [d](a&amp;b.md)`;
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, String.raw`[a](new%20dir/file\_name.md) [b](new%20dir/x\(1\).png) [c](<new%20dir/a\<b\>.png>) [d](new%20dir/a&amp;b.md)`);
+	}));
+
+	test('Should only rebase the real HTML attribute and retain encoded quotes', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = `<img data-src="preview.png" src = 'writer%27s/image.png'>`;
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, `<img data-src="preview.png" src = 'sub/writer%27s/image.png'>`);
+	}));
+
+	test('Should rebase a quoted HTML value containing Markdown syntax only once', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), 'Go <img src = "s[1](copy).png"> [real](file.md)'),
+		], workspace);
+		assert.strictEqual(result, 'Go <img src = "sub/s[1](copy).png"> [real](sub/file.md)');
+	}));
+
+	test('Should rebase multiline links without treating label text as a definition', withStore(async (store) => {
+		const text = joinLines(
+			'> [first', '> [ref]: second](doc.md)',
+			'', '![first', '[alt]:', '  second](image.png)',
+			'', '[first', '[url]: second](https://example.com)',
+		);
+		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), text);
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, joinLines(
+			'> [first', '> [ref]: second](sub/doc.md)',
+			'', '![first', '[alt]:', '  second](sub/image.png)',
+			'', '[first', '[url]: second](https://example.com)',
+		));
+	}));
+
+	test('Should keep a scheme-like filename relative after rebasing', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('sub/target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), '[a](sub/git+ssh:notes.md#part) [b](sub/plain.md)'),
+		], workspace);
+		assert.strictEqual(result, '[a](./git+ssh:notes.md#part) [b](plain.md)');
+	}));
+
+	test('Should not treat numeric HTML character references as fragments', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('sub/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const sameDir = new InMemoryDocument(workspacePath('sub/target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo, sameDir]));
+		const text = '<a href="Bob&#39;s.md?x=1&amp;y=2#intro">link</a>';
+		const edits = [lsp.TextEdit.insert(lsp.Position.create(0, 0), text)];
+
+		assert.strictEqual(await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, edits, workspace),
+			'<a href="sub/Bob&#39;s.md?x=1&amp;y=2#intro">link</a>');
+		assert.strictEqual(await applyUpdateLinksEdits(store, { copyFrom, pasteTo: sameDir }, edits, workspace), undefined);
+	}));
+
+	test('Should keep entity-encoded HTML fragments and queries when dropping the target filename', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+		const text = '<a href="target.md&#35;intro">one</a> <a href="t&#97;rget.md&quest;x=1&amp;y=2&#x23;end">two</a>';
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), text),
+		], workspace);
+		assert.strictEqual(result, '<a href="&#35;intro">one</a> <a href="&quest;x=1&amp;y=2&#x23;end">two</a>');
+	}));
+
+	test('Should rebase paths with encoded directory separators', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('sub/target.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), String.raw`[link](sub%2Ffile.md#section) [a](sub%2ffile\_name.md) [b](sub%2Fdir%2Ffile\_name.md?q#part)`),
+		], workspace);
+		assert.strictEqual(result, String.raw`[link](file.md#section) [a](file\_name.md) [b](dir%2Ffile\_name.md?q#part)`);
+	}));
+
+	test('Should keep separate paste ranges intact when encoding HTML and Markdown links', withStore(async (store) => {
+		const copyFrom = new InMemoryDocument(workspacePath('a#b/source.md'), '');
+		const pasteTo = new InMemoryDocument(workspacePath('target.md'), 'first\nsecond');
+		const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+
+		const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+			lsp.TextEdit.insert(lsp.Position.create(0, 0), '<img src="photo.png">'),
+			lsp.TextEdit.insert(lsp.Position.create(1, 0), '[link](doc.md#intro)'),
+		], workspace);
+		assert.strictEqual(result, '<img src="a%23b/photo.png">first\n[link](a%23b/doc.md#intro)second');
+	}));
+
 	test(`Should noop if relative link isn't actually rewritten`, withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines());
 		const workspace = store.add(new InMemoryWorkspace([doc]));
@@ -344,6 +468,30 @@ suite('Update pasted links', () => {
 	}));
 
 	suite('Rewrite reference links', () => {
+		test('Should import a multiline definition once, rebasing the path and preserving its syntax', withStore(async (store) => {
+			const copyFrom = new InMemoryDocument(workspacePath('new dir/source.md'), joinLines(
+				'[a]', '', '[a]:', '  <a b.md?x#part>', '  "First', '  second"',
+			));
+			const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+			const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+			const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+				lsp.TextEdit.insert(lsp.Position.create(0, 0), '[a] [A]'),
+			], workspace);
+			assert.strictEqual(result, joinLines('[a] [A]', '', '[a]:', '  <new%20dir/a b.md?x#part>', '  "First', '  second"'));
+		}));
+
+		test('Should import a quoted definition without its container markers', withStore(async (store) => {
+			const copyFrom = new InMemoryDocument(workspacePath('source.md'), joinLines(
+				'[a]', '', '> > [a]:', '>> <web:doc>', '> > "First', '>> second"',
+			));
+			const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+			const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+			const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+				lsp.TextEdit.insert(lsp.Position.create(0, 0), '[a]'),
+			], workspace);
+			assert.strictEqual(result, joinLines('[a]', '', '[a]:', '<web:doc>', '"First', 'second"'));
+		}));
+
 		test('Should add definition when pasting reference link', withStore(async (store) => {
 			const doc1 = new InMemoryDocument(workspacePath('doc1.md'), joinLines(
 				'abcdef',

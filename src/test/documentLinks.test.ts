@@ -8,7 +8,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../config.js';
 import { MdLinkComputer, MdLinkProvider } from '../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { InternalHref, MdLink } from '../types/documentLink.js';
+import { HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { noopToken } from '../util/cancellation.js';
 import { URI } from '../util/vscodeUri.js';
@@ -235,6 +235,27 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should find a definition immediately after a rejected multiline candidate', async () => {
+		const links = await getLinksForText(joinLines(
+			'    [code]:',
+			'  [ref]: target.md',
+		));
+		assertLinksEqual(links, [
+			{ range: lsp.Range.create(1, 9, 1, 18), sourceText: 'target.md' },
+		]);
+	});
+
+	test('Should locate the exact destination in empty and nonbreaking-space definitions', async () => {
+		const links = await getLinksForText(joinLines(
+			'[empty]: <> "Title"',
+			'[guide]:\u00a0docs.md',
+		));
+		assertLinksEqual(links, [
+			{ range: lsp.Range.create(0, 10, 0, 10), sourceText: '' },
+			{ range: lsp.Range.create(1, 9, 1, 16), sourceText: 'docs.md' },
+		]);
+	});
+
 	test('Should only find one link for definition (#141285)', async () => {
 		const links = await getLinksForText(joinLines(
 			'[Works]: https://example.com',
@@ -355,6 +376,27 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should ignore links in parser-identified front matter but not in the body', async () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'---',
+			'categories: [one, two]',
+			'tags: [tag]',
+			'---',
+			'[tag]',
+		));
+		const workspace = new InMemoryWorkspace([doc]);
+		const computer = new MdLinkComputer({
+			...createNewMarkdownEngine(),
+			async tokenize() {
+				return [{ type: 'front_matter', map: [0, 4], markup: '---', content: '', children: null }];
+			},
+		}, workspace);
+
+		assertLinksEqual(await computer.getAllLinks(doc, noopToken), [
+			{ range: lsp.Range.create(4, 1, 4, 4), sourceText: 'tag' },
+		]);
+	});
+
 	test('Should not consider links in code fenced with backticks', async () => {
 		const links = await getLinksForText(joinLines(
 			'```',
@@ -447,6 +489,66 @@ suite('Link computer', () => {
 		assertLinksEqual(links, [
 			lsp.Range.create(0, 5, 0, 23)
 		]);
+	});
+
+	test('Should distinguish URI schemes from drive letters and relative filenames', async () => {
+		for (const scheme of ['x', 'git+ssh', 'web.v1', 'WEB-2']) {
+			const url = `${scheme}://example.org/doc.md`;
+			for (const text of [`[x](${url})`, `[x]: ${url}`, `<a href="${url}">x</a>`]) {
+				const [link] = await getLinksForText(text);
+				assert.ok(link.href.kind === HrefKind.External);
+				assert.strictEqual(link.href.uri.toString(), URI.parse(url).toString());
+			}
+		}
+		const links = await getLinksForText(String.raw`[a](C:/a) [b](d:\b) [c](./git+ssh:notes) [d](-1:notes) [e](x:hello)`);
+		assert.deepStrictEqual(links.map(link => link.href.kind), [
+			HrefKind.Internal, HrefKind.Internal, HrefKind.Internal, HrefKind.Internal, HrefKind.External,
+		]);
+	});
+
+	test('Should apply CommonMark scheme limits only to autolinks', async () => {
+		const schemes = ['a', 'ab', 'A+1.2-z', 'a'.repeat(32), 'a'.repeat(33), '1a', 'x_y', '-aa'];
+		const links = await getLinksForText(schemes.map(scheme => `<${scheme}:doc>`).join(' '));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['ab:doc', 'A+1.2-z:doc', `${'a'.repeat(32)}:doc`]);
+	});
+
+	test('Should exclude only destinations and titles from autolink detection', async () => {
+		const links = await getLinksForText(joinLines(
+			'[![pic](<web:image>)](<web:outer> "see `code`',
+			'<web:hidden>")<web:adjacent>',
+			'[<web:label>](doc.md) [ref]: <web:standalone>',
+			'',
+			'[ref]: <web:target>',
+			'  "Title <web:title>"',
+			'[invalid]: local.md <web:visible>',
+		));
+		assert.deepStrictEqual(links.filter(link => link.kind === MdLinkKind.AutoLink).map(link => link.source.hrefText),
+			['web:adjacent', 'web:label', 'web:standalone', 'web:visible']);
+	});
+
+	test('Should keep only the rendered links in loose definition destinations', async () => {
+		const links = await getLinksForText(joinLines(
+			'Text', '[foo]:[live]', '[bar]:', '  [go](target.md)', '[baz]: <web:visible>',
+			'', '[live]: <web:target> "Not [another](link.md)"',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['target.md', 'live', 'web:target', 'web:visible']);
+	});
+
+	test('Should ignore loose definitions inside a multiline label but keep adjacent ones', async () => {
+		const links = await getLinksForText(joinLines(
+			'[first', '[inside]: text', 'last](doc.md)',
+			'[outside]: other.md',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['doc.md', 'other.md']);
+	});
+
+	test('Should respect blockquote depth when matching multiline definitions', async () => {
+		const links = await getLinksForText([
+			'> > [ref]:', '>> <doc.md>', ' > > "Title <web:one>', '>>more"',
+			'> [other]: /url', '>>"not a title <web:two>"',
+		].join('\r\n'));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['doc.md', '/url', 'web:two']);
+		assertRangeEqual(links[0].source.titleRange!, lsp.Range.create(2, 5, 3, 7));
 	});
 
 	test('Should not detect links inside html comment blocks', async () => {
@@ -753,6 +855,23 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should use only the parsed quoted HTML attribute and its source range', async () => {
+		for (const text of [
+			`<img data-src="other.png" src="cat&amp;dog.png">`,
+			`<img alt='src="other.png"'src="cat&amp;dog.png">`,
+			`<img alt=""\r\n  src = 'cat&amp;dog.png' src="other.png">`,
+			`<a data-href='other.md' href = "cat&amp;dog.png">href="other.md"</a>`,
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const links = await getLinks(doc, new InMemoryWorkspace([doc]));
+			assert.strictEqual(links.length, 1);
+			assert.strictEqual(links[0].source.hrefText, 'cat&dog.png');
+			assert.strictEqual(doc.getText(links[0].source.hrefRange), 'cat&amp;dog.png');
+		}
+		assertLinksEqual(await getLinksForText('<img src="" src="cat.png">'), []);
+		assertLinksEqual(await getLinksForText('<img src=cat.png src="cat.png">'), []);
+	});
+
 	test('Should find src in block html <img>', async () => {
 		const links = await getLinksForText(joinLines(
 			`<img src="cat.png">`,
@@ -1006,6 +1125,16 @@ suite('Link provider', () => {
 		assert.strictEqual(folder.scheme, 'command');
 		assert.strictEqual(folder.path, 'revealInExplorer');
 		assert.strictEqual(URI.revive(JSON.parse(folder.query)[0]).toString(), workspacePath('folder').toString());
+	});
+
+	test('Should emit nonempty links in source order and keep empty definitions navigable', async () => {
+		const links = await getLinksForFile(joinLines('<git+ssh:repo> [ref] [x](x.md)', '', '[ref]: <>'));
+		assertLinksEqual(links, [
+			lsp.Range.create(0, 1, 0, 13),
+			lsp.Range.create(0, 16, 0, 19),
+			lsp.Range.create(0, 25, 0, 29),
+		]);
+		assert.strictEqual(links[1].target, testFile.with({ fragment: 'L3,9' }).toString(true));
 	});
 
 	test('Should include defined reference links (#141285)', async () => {

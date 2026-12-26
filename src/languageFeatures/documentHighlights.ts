@@ -6,15 +6,13 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
-import { HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
-import { translatePosition } from '../types/position.js';
+import { getReferenceLabelMatches, HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { modifyRange, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { isSameResource, looksLikePathToResource } from '../util/path.js';
 import { URI } from '../util/vscodeUri.js';
 import { tryAppendMarkdownFileExtension } from '../workspace.js';
 import { MdLinkProvider } from './documentLinks.js';
-import { getFilePathRange } from './rename.js';
 
 export class MdDocumentHighlightProvider {
 
@@ -62,7 +60,7 @@ export class MdDocumentHighlightProvider {
 				&& isSameResource(link.href.path, docUri)
 			) {
 				yield {
-					range: modifyRange(link.source.hrefFragmentRange, translatePosition(link.source.hrefFragmentRange.start, { characterDelta: -1 })),
+					range: modifyRange(link.source.hrefFragmentRange, link.source.hrefPathRange.end),
 					kind: lsp.DocumentHighlightKind.Read,
 				};
 			}
@@ -116,7 +114,7 @@ export class MdDocumentHighlightProvider {
 			if (link.href.kind === HrefKind.Internal && looksLikePathToResource(this.#configuration, link.href.path, targetDoc)) {
 				if (link.source.hrefFragmentRange && link.href.fragment.toLowerCase() === fragment) {
 					yield {
-						range: modifyRange(link.source.hrefFragmentRange, translatePosition(link.source.hrefFragmentRange.start, { characterDelta: -1 })),
+						range: modifyRange(link.source.hrefFragmentRange, link.source.hrefPathRange.end),
 						kind: lsp.DocumentHighlightKind.Read,
 					};
 				}
@@ -129,7 +127,7 @@ export class MdDocumentHighlightProvider {
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Internal && looksLikePathToResource(this.#configuration, link.href.path, targetDoc)) {
 				yield {
-					range: getFilePathRange(link),
+					range: link.source.hrefPathRange,
 					kind: lsp.DocumentHighlightKind.Read,
 				};
 			}
@@ -140,7 +138,7 @@ export class MdDocumentHighlightProvider {
 		for (const link of links) {
 			if (link.href.kind === HrefKind.External && isSameResource(link.href.uri, uri)) {
 				yield {
-					range: getFilePathRange(link),
+					range: link.source.hrefPathRange,
 					kind: lsp.DocumentHighlightKind.Read,
 				};
 			}
@@ -148,18 +146,11 @@ export class MdDocumentHighlightProvider {
 	}
 
 	*#getHighlightsForReference(ref: string, links: readonly MdLink[]): Iterable<lsp.DocumentHighlight> {
-		for (const link of links) {
-			if (link.kind === MdLinkKind.Definition && link.ref.text === ref) {
-				yield {
-					range: link.ref.range,
-					kind: lsp.DocumentHighlightKind.Write,
-				};
-			} else if (link.href.kind === HrefKind.Reference && link.href.ref === ref) {
-				yield {
-					range: link.source.hrefRange,
-					kind: lsp.DocumentHighlightKind.Read,
-				};
-			}
+		for (const { link, range } of getReferenceLabelMatches(links, ref)) {
+			yield {
+				range,
+				kind: link.kind === MdLinkKind.Definition ? lsp.DocumentHighlightKind.Write : lsp.DocumentHighlightKind.Read,
+			};
 		}
 	}
 }

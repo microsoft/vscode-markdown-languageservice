@@ -12,6 +12,10 @@ import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
 import { DiagnosticCode } from '../diagnostics.js';
 import { codeActionKindContains } from './util.js';
 
+function canRemoveDefinition(link: MdLinkDefinition): boolean {
+	// A whole-line deletion must not remove rendered text or a list item's marker.
+	return !link.isInParagraph && link.container !== 'list';
+}
 
 export class MdRemoveLinkDefinitionCodeActionProvider {
 
@@ -28,7 +32,9 @@ export class MdRemoveLinkDefinitionCodeActionProvider {
 		for (const diag of context.diagnostics) {
 			if (diag.code === DiagnosticCode.link_unusedDefinition && diag.data && rangeIntersects(diag.range, range)) {
 				const link = diag.data as MdLinkDefinition;
-				yield this.#getRemoveDefinitionAction(doc, link, MdRemoveLinkDefinitionCodeActionProvider.#removeUnusedDefTitle);
+				if (canRemoveDefinition(link)) {
+					yield this.#getRemoveDefinitionAction(doc, link, MdRemoveLinkDefinitionCodeActionProvider.#removeUnusedDefTitle);
+				}
 				unusedDiagnosticLines.add(link.source.range.start.line);
 			}
 		}
@@ -36,7 +42,7 @@ export class MdRemoveLinkDefinitionCodeActionProvider {
 		for (const diag of context.diagnostics) {
 			if (diag.code === DiagnosticCode.link_duplicateDefinition && diag.data && rangeIntersects(diag.range, range)) {
 				const link = diag.data as MdLinkDefinition;
-				if (!unusedDiagnosticLines.has(link.source.range.start.line)) {
+				if (canRemoveDefinition(link) && !unusedDiagnosticLines.has(link.source.range.start.line)) {
 					yield this.#getRemoveDefinitionAction(doc, link, MdRemoveLinkDefinitionCodeActionProvider.#removeDuplicateDefTitle);
 				}
 			}
@@ -55,7 +61,7 @@ export class MdRemoveLinkDefinitionCodeActionProvider {
 		const builder = new WorkspaceEditBuilder();
 
 		const range = definition.source.range;
-		builder.replace(getDocUri(doc), lsp.Range.create(range.start.line, 0, range.start.line + 1, 0), '');
+		builder.replace(getDocUri(doc), lsp.Range.create(range.start.line, 0, range.end.line + 1, 0), '');
 
 		return { title, kind: lsp.CodeActionKind.QuickFix, edit: builder.getEdit() };
 	}

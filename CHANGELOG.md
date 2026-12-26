@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Fix Markdown references and rename targeting the wrong HTML attribute, and recognize unquoted HTML ids.
 - Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
 - Preserve fragments such as `#page=3` in Markdown file links without overwriting fragments that identify embedded documents.
 

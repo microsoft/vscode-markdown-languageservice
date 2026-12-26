@@ -11,6 +11,7 @@ import { IMdParser, Token } from './parser.js';
 import { ISlug, ISlugifier } from './slugify.js';
 import { getDocUri, getLine, ITextDocument } from './types/textDocument.js';
 import { Disposable } from './util/dispose.js';
+import { getHtmlAttributeValueRange } from './util/html.js';
 import { NoLinkRanges } from './util/noLinkRanges.js';
 import { ResourceMap } from './util/resourceMap.js';
 import { IWorkspace } from './workspace.js';
@@ -273,8 +274,6 @@ export class TableOfContents {
 			.trim();
 	}
 
-	static readonly #htmlIdAttrPattern = /\bid\s*=\s*["']/i;
-
 	static #getHtmlIdEntries(parser: IMdParser, document: ITextDocument, tokens: readonly Token[]): TocHtmlIdEntry[] {
 		const text = document.getText();
 		if (!/<\w/.test(text)) {
@@ -302,28 +301,18 @@ export class TableOfContents {
 	static #collectHtmlIdEntries(node: HTMLElement, document: ITextDocument, parser: IMdParser, docUri: URI, noLinkRanges: NoLinkRanges, existingSlugs: Set<string>, entries: TocHtmlIdEntry[]): void {
 		const idValue = node.attributes?.['id'];
 		if (idValue) {
-			const attrMatch = node.outerHTML.match(this.#htmlIdAttrPattern);
-			if (attrMatch) {
-				const offset = node.range[0] + attrMatch.index! + attrMatch[0].length;
-				const position = document.positionAt(offset);
-
-				// Exclude code blocks and inline code, but allow html_block since ids inside HTML are valid
-				if (!noLinkRanges.contains(position, 'html_block')) {
-					const slug = parser.slugifier.fromFragment(idValue);
-					if (!existingSlugs.has(slug.value)) {
-						existingSlugs.add(slug.value);
-
-						const endPosition = document.positionAt(offset + idValue.length);
-						entries.push({
-							kind: 'html-id',
-							slug,
-							text: idValue,
-							declarationLocation: {
-								uri: docUri.toString(),
-								range: lsp.Range.create(position, endPosition),
-							},
-						});
-					}
+			const range = getHtmlAttributeValueRange(document, node, 'id');
+			// Exclude code blocks and inline code, but allow html_block since ids inside HTML are valid
+			if (range && !noLinkRanges.contains(range.start, 'html_block')) {
+				const slug = parser.slugifier.fromFragment(idValue);
+				if (!existingSlugs.has(slug.value)) {
+					existingSlugs.add(slug.value);
+					entries.push({
+						kind: 'html-id',
+						slug,
+						text: idValue,
+						declarationLocation: { uri: docUri.toString(), range },
+					});
 				}
 			}
 		}

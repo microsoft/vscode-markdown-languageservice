@@ -15,7 +15,7 @@ import { InMemoryWorkspace } from '../inMemoryWorkspace.js';
 import { nulLogger } from '../nulLogging.js';
 import { applyActionEdit, DisposableStore, joinLines, withStore, workspacePath } from '../util.js';
 
-async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position): Promise<lsp.CodeAction[]> {
+async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position | lsp.Range): Promise<lsp.CodeAction[]> {
 	const workspace = store.add(new InMemoryWorkspace([doc]));
 	const engine = createNewMarkdownEngine();
 	const config = getLsConfiguration({});
@@ -23,7 +23,7 @@ async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: ls
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkProvider = store.add(new MdLinkProvider(config, engine, workspace, tocProvider, nulLogger));
 	const provider = new MdExtractLinkDefinitionCodeActionProvider(linkProvider);
-	return provider.getActions(doc, lsp.Range.create(pos, pos), lsp.CodeActionContext.create([], undefined, undefined), noopToken);
+	return provider.getActions(doc, lsp.Range.is(pos) ? pos : lsp.Range.create(pos, pos), lsp.CodeActionContext.create([], undefined, undefined), noopToken);
 }
 
 function assertActiveActionCount(actions: readonly lsp.CodeAction[], expectedCount: number) {
@@ -31,6 +31,51 @@ function assertActiveActionCount(actions: readonly lsp.CodeAction[], expectedCou
 }
 
 suite('Extract link definition code action', () => {
+	for (const href of ['cat.png', 'https://example.com/cat.png']) {
+		for (const quote of ['"', '\'']) {
+			const html = `text <img src=${quote}[x](${href})${quote}> text`;
+			test(`Should not select Markdown syntax in HTML attribute: ${html}`, withStore(async (store) => {
+				const doc = new InMemoryDocument(workspacePath('test.md'), html);
+				assertActiveActionCount(await getActions(store, doc, doc.positionAt(html.indexOf(href) + 1)), 0);
+			}));
+			test(`Should not rewrite Markdown syntax in HTML attribute: ${html}`, withStore(async (store) => {
+				const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`[outside](${href})`, '', html));
+				const actions = await getActions(store, doc, { line: 0, character: 3 });
+				assertActiveActionCount(actions, 1);
+				assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[outside][def]', '', html, '', `[def]: ${href}`));
+			}));
+		}
+	}
+
+	for (const quote of ['"', '\'']) {
+		const text = `[<img src=${quote}cat.png${quote}>](page.md)`;
+		test(`Should not fall back to enclosing Markdown link from HTML attribute: ${quote}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf('cat.png') + 1)), 0);
+		}));
+		for (const wholeSelection of [false, true]) {
+			test(`Should extract enclosing Markdown link outside attribute: ${quote}, whole selection ${wholeSelection}`, withStore(async (store) => {
+				const doc = new InMemoryDocument(workspacePath('test.md'), text);
+				const selection = wholeSelection ? lsp.Range.create(doc.positionAt(0), doc.positionAt(text.length)) : doc.positionAt(text.indexOf('page.md') + 1);
+				const actions = await getActions(store, doc, selection);
+				assertActiveActionCount(actions, 1);
+				assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(`[<img src=${quote}cat.png${quote}>][def]`, '', '[def]: page.md'));
+			}));
+		}
+	}
+
+	const autoHtml = 'text <a href="<https://example.com>">text</a> text';
+	test('Should not select an autolink inside an HTML attribute', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), autoHtml);
+		assertActiveActionCount(await getActions(store, doc, doc.positionAt(autoHtml.indexOf('https:') + 1)), 0);
+	}));
+	test('Should not rewrite an autolink inside an HTML attribute', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[outside](https://example.com)', '', autoHtml));
+		const actions = await getActions(store, doc, { line: 0, character: 3 });
+		assertActiveActionCount(actions, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[outside][def]', '', autoHtml, '', '[def]: https://example.com'));
+	}));
+
 	test('Should return disabled code action when not on link', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`test`

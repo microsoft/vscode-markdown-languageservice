@@ -7,7 +7,7 @@ import * as l10n from '@vscode/l10n';
 import * as lsp from 'vscode-languageserver-protocol';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
 import { comparePosition, translatePosition } from '../../types/position.js';
-import { areRangesEqual, rangeIntersects } from '../../types/range.js';
+import { areRangesEqual, rangeContains, rangeIntersects } from '../../types/range.js';
 import { getDocUri, getLine, ITextDocument } from '../../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
 import { isSameResource } from '../../util/path.js';
@@ -53,7 +53,16 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 			return [];
 		}
 
-		const linksInRange = linkInfo.links.filter(isMarkdownLink).filter(link => rangeIntersects(range, link.source.range));
+		const htmlAttributeRanges = linkInfo.links
+			.filter(link => link.kind === MdLinkKind.Link && areRangesEqual(link.source.targetRange, link.source.hrefRange))
+			.map(link => link.source.hrefRange);
+		if (htmlAttributeRanges.some(attribute => rangeContains(attribute, range))) {
+			return [MdExtractLinkDefinitionCodeActionProvider.notOnLinkAction];
+		}
+
+		const markdownLinks = linkInfo.links.filter(isMarkdownLink)
+			.filter(link => !htmlAttributeRanges.some(attribute => rangeContains(attribute, link.source.range)));
+		const linksInRange = markdownLinks.filter(link => rangeIntersects(range, link.source.range));
 		if (!linksInRange.length) {
 			return [MdExtractLinkDefinitionCodeActionProvider.notOnLinkAction];
 		}
@@ -68,7 +77,7 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 			return [MdExtractLinkDefinitionCodeActionProvider.alreadyRefLinkAction];
 		}
 
-		return [this.#getExtractLinkAction(doc, linkInfo, targetLink as MdInlineLink<InternalHref | ExternalHref> | MdAutoLink)];
+		return [this.#getExtractLinkAction(doc, linkInfo, targetLink as MdInlineLink<InternalHref | ExternalHref> | MdAutoLink, markdownLinks)];
 	}
 
 	#isEnabled(context: lsp.CodeActionContext): boolean {
@@ -79,18 +88,16 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		return context.only.some(kind => codeActionKindContains(lsp.CodeActionKind.Refactor, kind));
 	}
 
-	#getExtractLinkAction(doc: ITextDocument, linkInfo: MdDocumentLinksInfo, targetLink: MdInlineLink<InternalHref | ExternalHref> | MdAutoLink): lsp.CodeAction {
+	#getExtractLinkAction(doc: ITextDocument, linkInfo: MdDocumentLinksInfo, targetLink: MdInlineLink<InternalHref | ExternalHref> | MdAutoLink, markdownLinks: readonly (MdInlineLink | MdAutoLink)[]): lsp.CodeAction {
 		const builder = new WorkspaceEditBuilder();
 		const resource = getDocUri(doc);
 		const placeholder = this.#getPlaceholder(linkInfo.definitions);
 
 		// Rewrite all inline occurrences of the link
-		for (const link of linkInfo.links) {
-			if (isMarkdownLink(link)) {
-				if (this.#matchesHref(targetLink.href, link)) {
-					const targetRange = link.kind === MdLinkKind.AutoLink ? link.source.range : link.source.targetRange;
-					builder.replace(resource, targetRange, `[${placeholder}]`);
-				}
+		for (const link of markdownLinks) {
+			if (this.#matchesHref(targetLink.href, link)) {
+				const targetRange = link.kind === MdLinkKind.AutoLink ? link.source.range : link.source.targetRange;
+				builder.replace(resource, targetRange, `[${placeholder}]`);
 			}
 		}
 

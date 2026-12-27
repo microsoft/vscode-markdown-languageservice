@@ -492,6 +492,20 @@ suite('Update pasted links', () => {
 			assert.strictEqual(result, joinLines('[a]', '', '[a]:', '<web:doc>', '"First', 'second"'));
 		}));
 
+		test('Should preserve a deeply nested quote prefix interrupted by a non-breaking space', withStore(async (store) => {
+			const depth = 30;
+			const continuation = `${'>  '.repeat(depth - 1)}\u00a0> file.md`;
+			const copyFrom = new InMemoryDocument(workspacePath('source.md'), joinLines(
+				'[a]', '', `${'> '.repeat(depth)}[a]:`, continuation,
+			));
+			const pasteTo = new InMemoryDocument(workspacePath('target.md'), '');
+			const workspace = store.add(new InMemoryWorkspace([copyFrom, pasteTo]));
+			const result = await applyUpdateLinksEdits(store, { copyFrom, pasteTo }, [
+				lsp.TextEdit.insert(lsp.Position.create(0, 0), '[a]'),
+			], workspace);
+			assert.strictEqual(result, joinLines('[a]', '', '[a]:', continuation));
+		}));
+
 		test('Should add definition when pasting reference link', withStore(async (store) => {
 			const doc1 = new InMemoryDocument(workspacePath('doc1.md'), joinLines(
 				'abcdef',

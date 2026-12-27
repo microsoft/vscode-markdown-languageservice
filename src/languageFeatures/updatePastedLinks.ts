@@ -34,7 +34,7 @@ function copyDefinition(doc: ITextDocument, definition: MdLinkDefinition): Copie
 	if (definition.container && source.range.start.line !== source.range.end.line) {
 		const depth = doc.getText(lsp.Range.create(source.range.start, start)).split('>').length - 1;
 		if (depth) {
-			const markers = new RegExp(`\\n(?:[ \\t]*>[ \\t]?){${depth}}`, 'g');
+			const markers = new RegExp(`\\n(?:[ \\t]*>){${depth}}[ \\t]?`, 'g');
 			before = before.replace(markers, '\n');
 			after = after.replace(markers, '\n');
 		}

@@ -53,6 +53,12 @@ suite('Extract link definition code action', () => {
 			const doc = new InMemoryDocument(workspacePath('test.md'), text);
 			assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf('cat.png') + 1)), 0);
 		}));
+		test(`Should not fall back to enclosing Markdown link from an attribute selection: ${quote}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const offset = text.indexOf('cat.png');
+			const selection = lsp.Range.create(doc.positionAt(offset), doc.positionAt(offset + 'cat.png'.length));
+			assertActiveActionCount(await getActions(store, doc, selection), 0);
+		}));
 		for (const wholeSelection of [false, true]) {
 			test(`Should extract enclosing Markdown link outside attribute: ${quote}, whole selection ${wholeSelection}`, withStore(async (store) => {
 				const doc = new InMemoryDocument(workspacePath('test.md'), text);
@@ -404,6 +410,19 @@ suite('Extract link definition code action', () => {
 			``,
 			`[def]: http://example.com`,
 		));
+	}));
+
+	test('Extract should replace a bracketed destination once and leave HTML attributes alone', withStore(async (store) => {
+		const html = '<a href = "https://example.com">more</a>';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[text](<https://example.com>)', '', html,
+		));
+		for (const character of [2, 12]) {
+			const actions = await getActions(store, doc, { line: 0, character });
+			assertActiveActionCount(actions, 1);
+			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[text][def]', '', html, '', '[def]: <https://example.com>'));
+		}
+		assertActiveActionCount(await getActions(store, doc, { line: 2, character: 15 }), 0);
 	}));
 
 	test('Extract should extract entire autolink', withStore(async (store) => {

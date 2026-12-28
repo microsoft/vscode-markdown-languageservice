@@ -607,16 +607,16 @@ suite('References', () => {
 		test('Should find reference links within file from definition', withStore(async (store) => {
 			const docUri = workspacePath('doc.md');
 			const doc = new InMemoryDocument(docUri, joinLines(
-				`[link 1][abc]`,
+				`[link 1][ABC ]`,
 				``,
-				`[abc]: https://example.com`, // trigger here
+				`[ abc]: https://example.com`, // trigger here
 			));
 			const workspace = store.add(new InMemoryWorkspace([doc]));
 
 			const refs = await getReferences(store, doc, { line: 2, character: 3 }, workspace);
 			assertReferencesEqual(refs!,
-				{ uri: docUri, line: 0 },
-				{ uri: docUri, line: 2 },
+				{ uri: docUri, line: 0, startCharacter: 9, endCharacter: 12 },
+				{ uri: docUri, line: 2, startCharacter: 1, endCharacter: 5 },
 			);
 		}));
 

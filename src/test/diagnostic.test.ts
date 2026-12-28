@@ -155,6 +155,16 @@ suite('Diagnostic Computer', () => {
 		assertDiagnosticsEqual(diagnostics, []);
 	}));
 
+	test('Should validate relative files but not external scheme destinations', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[repo](git+ssh://example.org/a) [a](web.v1://example.org/b) [b](web2://example.org/c) [c](x://example.org/d)',
+			'[missing](./git+ssh:notes.md)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace);
+		assert.deepStrictEqual(diagnostics.map(d => doc.getText(d.range)), ['./git+ssh:notes.md']);
+	}));
+
 	test('Should not generate diagnostics for email autolink', withStore(async (store) => {
 		const doc1 = new InMemoryDocument(workspacePath('doc1.md'), joinLines(
 			`a <user@example.com> c`,
@@ -247,6 +257,42 @@ suite('Diagnostic Computer', () => {
 
 		const diagnostics = await getComputedDiagnostics(store, doc1, workspace, { ignoreLinks: ['/images/**/*.png'] });
 		assertDiagnosticsEqual(diagnostics, []);
+	}));
+
+	test('ignoreLinks should match missing reference labels without hiding other warnings', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[TOC]',
+			'[see][custom-note]',
+			'[custom-tip][]',
+			'[TOC][missing]',
+			'[toc]',
+			'[see][!NOTE]',
+			'[x](missing.md)',
+			'[x](#missing)',
+			'[x](other.md#missing)',
+		));
+		const other = new InMemoryDocument(workspacePath('other.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([doc, other]));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { ignoreLinks: ['TOC', 'custom-*', '!NOTE'] });
+		assertDiagnosticsEqual(orderDiagnosticsByRange(diagnostics), [
+			lsp.Range.create(3, 6, 3, 13),
+			lsp.Range.create(6, 4, 6, 14),
+			lsp.Range.create(7, 4, 7, 12),
+			lsp.Range.create(8, 12, 8, 20),
+		]);
+	}));
+
+	test('ignoreLinks should treat a leading negative extglob as literal text', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[see][!(note)] [see][!NOTE] [missing] [x](other.md) [x](#missing)',
+			String.raw`[see][!(note\|draft)] [y](!(docs)/a.png)`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, {
+			ignoreLinks: ['', '!(NOTE)', String.raw`!(NOTE\|DRAFT)`, '!(docs)/*.+(jpg|png)'],
+		});
+		assert.deepStrictEqual(orderDiagnosticsByRange(diagnostics).map(d => doc.getText(d.range)), ['!NOTE', 'missing', 'other.md', '#missing']);
 	}));
 
 	test('ignoreLinks should support ignoring header', withStore(async (store) => {

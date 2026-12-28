@@ -10,7 +10,6 @@ import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink.js';
-import { translatePosition } from '../types/position.js';
 import { modifyRange } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { Disposable, IDisposable } from '../util/dispose.js';
@@ -77,7 +76,8 @@ export interface DiagnosticOptions {
 	readonly validateDuplicateLinkDefinitions: DiagnosticLevel | undefined;
 
 	/**
-	 * Glob of links that should not be validated.
+	 * Globs of link destinations and reference labels (without brackets) that should not be validated.
+	 * A leading `!` is literal. Reference labels are matched case-insensitively.
 	 */
 	readonly ignoreLinks: readonly string[];
 }
@@ -194,10 +194,15 @@ export class DiagnosticComputer {
 		// Current doc always implicitly exists
 		statCache.set(getDocUri(doc), { exists: true });
 
+		// `nonegate` disables glob negation, but not the negative extglob `!(...)`.
+		const globs = options.ignoreLinks.filter(Boolean).map(glob =>
+			glob.replace(/^!\([^)]*\)?/, group => group.replace(/[\\()|]/g, '\\$&')));
+		const ignorePath = picomatch(globs, { nonegate: true });
+		const ignoreLabel = picomatch(globs, { nonegate: true, nocase: true });
 		const diagnostics = (await Promise.all([
-			this.#validateFileLinks(options, links, statCache, token),
-			this.#validateFragmentLinks(doc, options, links, token),
-			Array.from(this.#validateReferenceLinks(options, links, definitions)),
+			this.#validateFileLinks(options, links, statCache, ignorePath, token),
+			this.#validateFragmentLinks(doc, options, links, ignorePath, token),
+			Array.from(this.#validateReferenceLinks(options, links, definitions, ignoreLabel)),
 			Array.from(this.#validateUnusedLinkDefinitions(options, links)),
 			Array.from(this.#validateDuplicateLinkDefinitions(options, links)),
 		])).flat();
@@ -211,7 +216,7 @@ export class DiagnosticComputer {
 		};
 	}
 
-	async #validateFragmentLinks(doc: ITextDocument, options: DiagnosticOptions, links: readonly MdLink[], token: lsp.CancellationToken): Promise<lsp.Diagnostic[]> {
+	async #validateFragmentLinks(doc: ITextDocument, options: DiagnosticOptions, links: readonly MdLink[], ignorePath: (path: string) => boolean, token: lsp.CancellationToken): Promise<lsp.Diagnostic[]> {
 		const severity = toSeverity(options.validateFragmentLinks);
 		if (typeof severity === 'undefined') {
 			return [];
@@ -235,7 +240,7 @@ export class DiagnosticComputer {
 					continue;
 				}
 
-				if (!this.#isIgnoredLink(options, link.source.hrefText)) {
+				if (!ignorePath(link.source.hrefText)) {
 					diagnostics.push({
 						code: DiagnosticCode.link_noSuchHeaderInOwnFile,
 						message: l10n.t('No header found: \'{0}\'', link.href.fragment),
@@ -252,14 +257,17 @@ export class DiagnosticComputer {
 		return diagnostics;
 	}
 
-	*#validateReferenceLinks(options: DiagnosticOptions, links: readonly MdLink[], definitions: LinkDefinitionSet): Iterable<lsp.Diagnostic> {
+	*#validateReferenceLinks(options: DiagnosticOptions, links: readonly MdLink[], definitions: LinkDefinitionSet, ignoreLabel: (label: string) => boolean): Iterable<lsp.Diagnostic> {
 		const severity = toSeverity(options.validateReferences);
 		if (typeof severity === 'undefined') {
 			return [];
 		}
 
 		for (const link of links) {
-			if (link.href.kind === HrefKind.Reference && !definitions.lookup(link.href.ref)) {
+			if (link.href.kind === HrefKind.Reference
+				&& !definitions.lookup(link.href.ref)
+				&& !ignoreLabel(link.href.ref)
+			) {
 				yield {
 					code: DiagnosticCode.link_noSuchReferences,
 					message: l10n.t('No link definition found: \'{0}\'', link.href.ref),
@@ -348,6 +356,7 @@ export class DiagnosticComputer {
 		options: DiagnosticOptions,
 		links: readonly MdLink[],
 		statCache: ResourceMap<{ readonly exists: boolean }>,
+		ignorePath: (path: string) => boolean,
 		token: lsp.CancellationToken,
 	): Promise<lsp.Diagnostic[]> {
 		const pathErrorSeverity = toSeverity(options.validateFileLinks);
@@ -379,7 +388,7 @@ export class DiagnosticComputer {
 
 					if (!resolvedHrefPath) {
 						for (const link of links) {
-							if (!this.#isIgnoredLink(options, link.source.hrefPathText)) {
+							if (!ignorePath(link.source.hrefPathText)) {
 								diagnostics.push({
 									code: DiagnosticCode.link_noSuchFile,
 									message: l10n.t('File does not exist at path: {0}', path.fsPath),
@@ -407,8 +416,8 @@ export class DiagnosticComputer {
 									continue;
 								}
 
-								if (!(toc && toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.fragment })) && !this.#isIgnoredLink(options, link.source.hrefPathText) && !this.#isIgnoredLink(options, link.source.hrefText)) {
-									const range = (link.source.hrefFragmentRange && modifyRange(link.source.hrefFragmentRange, translatePosition(link.source.hrefFragmentRange.start, { characterDelta: -1 }), undefined)) ?? link.source.hrefRange;
+								if (!(toc && toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.fragment })) && !ignorePath(link.source.hrefPathText) && !ignorePath(link.source.hrefText)) {
+									const range = link.source.hrefFragmentRange ? modifyRange(link.source.hrefFragmentRange, link.source.hrefPathRange.end) : link.source.hrefRange;
 									diagnostics.push({
 										code: DiagnosticCode.link_noSuchHeaderInFile,
 										message: l10n.t('Header does not exist in file: {0}', link.fragment),
@@ -430,10 +439,6 @@ export class DiagnosticComputer {
 
 	#isMarkdownPath(resolvedHrefPath: URI) {
 		return this.#workspace.hasMarkdownDocument(resolvedHrefPath) || looksLikeMarkdownUri(this.#configuration, resolvedHrefPath);
-	}
-
-	#isIgnoredLink(options: DiagnosticOptions, link: string): boolean {
-		return options.ignoreLinks.some(glob => picomatch.isMatch(link, glob));
 	}
 }
 

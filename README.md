@@ -16,6 +16,8 @@ Currently supported language features:
 	- Links to headers within the current file: `[text](#header)`
 	- Absolute and relative links to files: `[text](path/to/file.md)`
 	- Reference links: `[text][link-name]`
+	- External URIs and autolinks: `[repo](git+ssh://example.org/repo)` and `<web.v1:page>`
+	- Quoted HTML link attributes, such as `<img src="image.png">`
 
 - Document symbols
 
@@ -44,7 +46,7 @@ Currently supported language features:
 	- Path links
 	- Reference links
 
-- Hover previews for images and videos
+- Hover previews for images, videos, and reference link definitions
 
 - Find all references
 
@@ -65,11 +67,11 @@ Currently supported language features:
 
 - Organize link definitions.
 
-	Groups and sorts link definitions in a file, optionally also removing unused definitions.
+	Groups and sorts link definitions without changing their Markdown syntax or which duplicate resolves first. Optional cleanup removes only definitions with no matching reference.
 
 -  Code actions
 
-	- Extract all occurrences of a link in a file to a link definition at the bottom of the file.
+	- Extract matching Markdown links and autolinks to a link definition at the bottom of the file, leaving HTML attributes intact.
 	- Quick fixes for removing duplicated or unused link definitions.
 
 - Diagnostics (error reporting)

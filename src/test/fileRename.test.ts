@@ -6,6 +6,7 @@
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration, LsConfiguration, PreferredMdPathExtensionStyle } from '../config.js';
+import { createLanguageService } from '../index.js';
 import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
 import { FileRenameResponse, MdFileRenameProvider } from '../languageFeatures/fileRename.js';
 import { MdReferencesProvider } from '../languageFeatures/references.js';
@@ -61,6 +62,74 @@ function assertEditsEqual(actualEdit: lsp.WorkspaceEdit, ...expectedTextEdits: R
 }
 
 suite('File Rename', () => {
+
+	test('Move should update links in rendered text that resembles a definition', withStore(async (store) => {
+		const uri = workspacePath('doc.md');
+		const doc = new InMemoryDocument(uri, joinLines('Text', '[a]: [link](old.md)', '[b]: /home "Read [link](old.md)"'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const result = await getFileRenameEdits(store, [
+			{ oldUri: workspacePath('old.md'), newUri: workspacePath('new.md') },
+		], workspace);
+		assertEditsEqual(result!.edit, {
+			uri, edits: [
+				lsp.TextEdit.replace(lsp.Range.create(1, 12, 1, 18), 'new.md'),
+				lsp.TextEdit.replace(lsp.Range.create(2, 24, 2, 30), 'new.md'),
+			],
+		});
+	}));
+
+	test('Move should update only the HTML path, escaping quotes and preserving encoded fragments', withStore(async (store) => {
+		const uri = workspacePath('doc.md');
+		const doc = new InMemoryDocument(uri, `<a data-href="lazy.md" href = 'old.md&#35;intro'>read</a>`);
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const result = await getFileRenameEdits(store, [
+			{ oldUri: workspacePath('old.md'), newUri: workspacePath(`Sam's R&D.md`) },
+		], workspace);
+		assertEditsEqual(result!.edit, {
+			uri, edits: [lsp.TextEdit.replace(lsp.Range.create(0, 31, 0, 37), 'Sam&apos;s R&amp;D.md')]
+		});
+	}));
+
+	test('Move should keep scheme-like filenames local in Markdown and HTML', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[link](sub/web.v1:notes.md) [root](/sub/web.v1:notes.md)',
+			'<a href="sub/web.v1:notes.md&#35;part">read</a>',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const result = await getFileRenameEdits(store, [
+			{ oldUri: workspacePath('sub', 'web.v1:notes.md'), newUri: workspacePath('web.v1:notes.md') },
+		], workspace);
+		const change = result?.edit.documentChanges?.[0];
+		assert.ok(lsp.TextDocumentEdit.is(change));
+		assert.strictEqual(doc.previewEdits(change.edits), joinLines(
+			'[link](./web.v1:notes.md) [root](/web.v1:notes.md)',
+			'<a href="./web.v1:notes.md&#35;part">read</a>',
+		));
+	}));
+
+	test('Rename should not drop links when a document changes during parsing', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '[a](old.png)');
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const engine = createNewMarkdownEngine();
+		const service = store.add(createLanguageService({
+			workspace,
+			logger: nulLogger,
+			parser: {
+				...engine,
+				async tokenize(document) {
+					if (document === doc) {
+						workspace.updateDocument(new InMemoryDocument(doc.$uri, 'text\n[a](old.png)'));
+					}
+					return engine.tokenize(document);
+				},
+			},
+		}));
+
+		const response = await service.getRenameFilesInWorkspaceEdit([{ oldUri: workspacePath('old.png'), newUri: workspacePath('new.png') }], noopToken);
+		assertEditsEqual(response!.edit, {
+			uri: doc.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(1, 4, 1, 11), 'new.png')]
+		});
+	}));
 
 	test('Rename file should update links', withStore(async (store) => {
 		const uri = workspacePath('doc.md');

@@ -8,7 +8,7 @@ import { HTMLElement, parse } from 'node-html-parser';
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
-import { IMdParser } from '../parser.js';
+import { IMdParser, Token } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
@@ -208,6 +208,44 @@ const autoLinkPattern = /(?<!\\)\<(\w+:[^\>\s]+)\>/g;
  */
 const definitionPattern = /^([\t ]*(?<!\\)\[(?!\^)((?:\\\]|\\\[|[^\]\[\n])+)\]:[\t ]*)([^<]\S*|<(?:\\[<>]|[^<>])+>)/gm;
 
+function* getDefinitionExclusionRanges(document: ITextDocument, tokens: readonly Token[], noLinkRanges: NoLinkRanges): Iterable<lsp.Range> {
+	// Definitions are consumed by the parser, leaving gaps in inline source maps.
+	// A definition-like line rendered as paragraph text must not hide real links.
+	const renderedLines = new Set<number>();
+	for (const token of tokens) {
+		if (token.type === 'inline' && token.map) {
+			for (let line = token.map[0]; line < token.map[1]; line++) {
+				renderedLines.add(line);
+			}
+		}
+	}
+	const containerPrefix = /^(?:[\t ]*>[\t ]?|[\t ]*(?:[-+*]|\d+[.)])[\t ]+)*[\t ]*/;
+	const definitionStart = /^\[(?!\^)(?:\\.|[^\]\\])+\]:/;
+	let start: lsp.Position | undefined;
+	let end: lsp.Position | undefined;
+	for (let line = 0; line < document.lineCount; line++) {
+		const text = getLine(document, line);
+		const content = text.replace(containerPrefix, '');
+		if (!start && !definitionStart.test(content)) {
+			continue;
+		}
+		const position = { line, character: 0 };
+		const isExcludedBlock = noLinkRanges.multiline.some(({ range }) => line >= range[0] && line < range[1]);
+		if (renderedLines.has(line) || isExcludedBlock || !content.trim()) {
+			if (start && end) {
+				yield { start, end };
+			}
+			start = end = undefined;
+			continue;
+		}
+		start ??= position;
+		end = { line, character: text.length };
+	}
+	if (start && end) {
+		yield { start, end };
+	}
+}
+
 /**
  * The place a document link links to.
  */
@@ -244,7 +282,7 @@ export class MdLinkComputer {
 		const definitions = Array.from(this.#getLinkDefinitions(document, noLinkRanges));
 		const noAutoLinkRanges = noLinkRanges.concatInline([
 			...inlineLinks.map(link => link.source.targetRange),
-			...definitions.map(link => link.source.range),
+			...getDefinitionExclusionRanges(document, tokens, noLinkRanges),
 		]);
 		return [
 			...inlineLinks,

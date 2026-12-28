@@ -31,6 +31,31 @@ function assertActiveActionCount(actions: readonly lsp.CodeAction[], expectedCou
 }
 
 suite('Extract link definition code action', () => {
+	for (const text of [
+		'> [ref]: <https://example.com>',
+		'[ref]: /target\n  "title <https://example.com>"',
+	]) {
+		test(`Should not extract parser-consumed definition content: ${text}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const actions = await getActions(store, doc, doc.positionAt(text.indexOf('https:') + 1));
+			assertActiveActionCount(actions, 0);
+		}));
+	}
+	for (const suffix of ['', ' "title"']) {
+		test(`Should extract a real autolink after an invalid definition prefix: ${suffix}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[ref]: /target${suffix} <https://example.com>`);
+			const actions = await getActions(store, doc, doc.positionAt(doc.getText().indexOf('https:') + 1));
+			assertActiveActionCount(actions, 1);
+			assert.ok(actions[0].edit);
+		}));
+	}
+	test('Should extract a restored autolink into an existing valid definition block', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[ref]: /target <https://example.com>', '', '[existing]: /other'));
+		const actions = await getActions(store, doc, { line: 0, character: 20 });
+		assertActiveActionCount(actions, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[ref]: /target [def]', '', '[existing]: /other', '[def]: https://example.com'));
+	}));
+
 	test('Should return disabled code action when not on link', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`test`

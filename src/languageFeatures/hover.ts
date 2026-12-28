@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as lsp from 'vscode-languageserver-protocol';
-import { HrefKind, MdLink } from '../types/documentLink.js';
+import { HrefKind, LinkDefinitionSet, MdLink } from '../types/documentLink.js';
 import { rangeContains } from '../types/range.js';
 import { ITextDocument } from '../types/textDocument.js';
 import * as mdBuilder from '../util/mdBuilder.js';
@@ -26,20 +26,24 @@ export class MdHoverProvider {
 		}
 
 		const link = links.links.find(link => rangeContains(link.source.hrefRange, pos));
-		if (!link || link.href.kind === HrefKind.Reference) {
+		if (!link) {
 			return;
 		}
 
-		const contents = this.#getHoverContents(link);
+		const contents = this.#getHoverContents(document, link, links.definitions);
 		return contents && {
 			contents,
 			range: link.source.hrefRange
 		};
 	}
 
-	#getHoverContents(link: MdLink): lsp.MarkupContent | undefined {
+	#getHoverContents(document: ITextDocument, link: MdLink, definitions: LinkDefinitionSet): lsp.MarkupContent | undefined {
 		if (link.href.kind === HrefKind.Reference) {
-			return undefined;
+			const definition = definitions.lookup(link.href.ref);
+			return definition && {
+				kind: lsp.MarkupKind.PlainText,
+				value: document.getText(definition.source.range),
+			};
 		}
 
 		const uri = link.href.kind === HrefKind.External ? link.href.uri : link.href.path;

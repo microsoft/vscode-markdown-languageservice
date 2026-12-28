@@ -5,64 +5,63 @@
 
 import * as lsp from 'vscode-languageserver-protocol';
 import { Token } from '../parser.js';
-import { isBefore } from '../types/position.js';
-import { rangeContains } from '../types/range.js';
+import { comparePosition, isBefore } from '../types/position.js';
 import { ITextDocument } from '../types/textDocument.js';
+import { maxLspUInt } from './number.js';
 
 const inlineCodePattern = /(?<!`)(`+)((?:.+?|.*?(?:(?:\r?\n).+?)*?)(?:\r?\n)?\1)(?!`)/gm;
 
-class InlineRanges {
-
-	public static create() {
-		return new InlineRanges();
+// Nested links and code spans can overlap. Never extend the original source ranges.
+function mergeRanges(ranges: lsp.Range[]): lsp.Range[] {
+	if (ranges.length < 2) {
+		return ranges;
 	}
-
-	readonly #map: Map</* line number */ number, lsp.Range[]>;
-
-	private constructor(data?: ReadonlyMap<number, lsp.Range[]>) {
-		this.#map = new Map(data);
-	}
-
-	public get(line: number): lsp.Range[] {
-		return this.#map.get(line) || [];
-	}
-
-	public add(range: lsp.Range): void {
-		// Register the range for all lines that it covers
-		for (let line = range.start.line; line <= range.end.line; line++) {
-			let ranges = this.#map.get(line);
-			if (!ranges) {
-				ranges = [];
-				this.#map.set(line, ranges);
-			}
-			ranges.push(range);
+	ranges.sort((a, b) => comparePosition(a.start, b.start));
+	const result: lsp.Range[] = [];
+	for (const range of ranges) {
+		const last = result.at(-1);
+		if (!last || isBefore(last.end, range.start)) {
+			result.push(range);
+		} else if (isBefore(last.end, range.end)) {
+			result[result.length - 1] = { start: last.start, end: range.end };
 		}
 	}
+	return result;
+}
 
-	public concat(newRanges: Iterable<lsp.Range>): InlineRanges {
-		const result = new InlineRanges(this.#map);
-		for (const range of newRanges) {
-			result.add(range);
+function contains(ranges: readonly lsp.Range[], position: lsp.Position): boolean {
+	let low = 0;
+	let high = ranges.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		if (!isBefore(position, ranges[mid].end)) {
+			low = mid + 1;
+		} else {
+			high = mid;
 		}
-		return result;
 	}
+	return low < ranges.length && !isBefore(position, ranges[low].start);
 }
 
 export class NoLinkRanges {
 	public static compute(tokens: readonly Token[], document: ITextDocument): NoLinkRanges {
-		const multiline = tokens
-			.filter(t => (t.type === 'code_block' || t.type === 'fence' || t.type === 'html_block') && !!t.map)
-			.map(t => ({ type: t.type, range: t.map as [number, number] }));
-
-		const inlineRanges = InlineRanges.create();
+		const ranges: lsp.Range[] = [];
+		const htmlBlocks: lsp.Range[] = [];
+		for (const { type, map } of tokens) {
+			if (map && (type === 'code_block' || type === 'fence' || type === 'html_block' || type === 'front_matter')) {
+				const target = type === 'html_block' ? htmlBlocks : ranges;
+				target.push(lsp.Range.create(map[0], 0, map[1] - 1, maxLspUInt));
+			}
+		}
 		const text = document.getText();
 		for (const match of text.matchAll(inlineCodePattern)) {
 			const startOffset = match.index ?? 0;
 			const startPosition = document.positionAt(startOffset);
-			inlineRanges.add(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
+			ranges.push(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
 		}
 		// Inline HTML cannot cross a paragraph boundary. Ignore escaped openers
 		// and openers in code, without consuming a later valid comment.
+		const excludedOpeners = mergeRanges([...ranges, ...htmlBlocks]);
 		const openers = /<!--/g;
 		for (let match = openers.exec(text); match; match = openers.exec(text)) {
 			const startOffset = match.index;
@@ -71,8 +70,7 @@ export class NoLinkRanges {
 			for (let i = startOffset - 1; i >= 0 && text[i] === '\\'; i--) {
 				backslashes++;
 			}
-			if (backslashes % 2 || multiline.some(({ range }) => start.line >= range[0] && start.line < range[1]) ||
-				inlineRanges.get(start.line).some(range => rangeContains(range, start) && isBefore(start, range.end))) {
+			if (backslashes % 2 || contains(excludedOpeners, start)) {
 				continue;
 			}
 			const tail = text.slice(openers.lastIndex);
@@ -81,31 +79,26 @@ export class NoLinkRanges {
 				continue;
 			}
 			const endOffset = openers.lastIndex + end.index + end[0].length;
-			inlineRanges.add(lsp.Range.create(start, document.positionAt(endOffset)));
+			ranges.push(lsp.Range.create(start, document.positionAt(endOffset)));
 			openers.lastIndex = endOffset;
 		}
 
-		return new NoLinkRanges(multiline, inlineRanges);
+		return new NoLinkRanges(mergeRanges(ranges), mergeRanges(htmlBlocks));
 	}
 
-	private constructor(
-		/**
-		 * Block element ranges, such as code blocks. Represented by [line_start, line_end).
-		 */
-		public readonly multiline: ReadonlyArray<{ type: string, range: [number, number] }>,
+	readonly #ranges: readonly lsp.Range[];
+	readonly #htmlBlocks: readonly lsp.Range[];
 
-		/**
-		 * Inline code spans where links should not be detected
-		 */
-		public readonly inline: InlineRanges,
-	) { }
-
-	contains(position: lsp.Position, excludeType = ''): boolean {
-		return this.multiline.some(({ type, range }) => type !== excludeType && position.line >= range[0] && position.line < range[1]) ||
-			!!this.inline.get(position.line)?.some(inlineRange => rangeContains(inlineRange, position) && isBefore(position, inlineRange.end));
+	private constructor(ranges: readonly lsp.Range[], htmlBlocks: readonly lsp.Range[]) {
+		this.#ranges = ranges;
+		this.#htmlBlocks = htmlBlocks;
 	}
 
-	concatInline(inlineRanges: Iterable<lsp.Range>): NoLinkRanges {
-		return new NoLinkRanges(this.multiline, this.inline.concat(inlineRanges));
+	contains(position: lsp.Position, excludeType?: 'html_block'): boolean {
+		return contains(this.#ranges, position) || (!excludeType && contains(this.#htmlBlocks, position));
+	}
+
+	concatInline(inlineRanges: readonly lsp.Range[]): NoLinkRanges {
+		return inlineRanges.length ? new NoLinkRanges(mergeRanges(this.#ranges.concat(inlineRanges)), this.#htmlBlocks) : this;
 	}
 }

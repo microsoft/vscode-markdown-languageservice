@@ -7,7 +7,7 @@ import * as l10n from '@vscode/l10n';
 import * as lsp from 'vscode-languageserver-protocol';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
 import { comparePosition, translatePosition } from '../../types/position.js';
-import { rangeContains, rangeIntersects } from '../../types/range.js';
+import { rangeIntersects } from '../../types/range.js';
 import { getDocUri, getLine, ITextDocument } from '../../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
 import { isSameResource } from '../../util/path.js';
@@ -53,7 +53,7 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 			return [];
 		}
 
-		const linksInRange = linkInfo.links.filter(link => link.kind !== MdLinkKind.Definition && rangeIntersects(range, link.source.range)) as MdInlineLink[];
+		const linksInRange = linkInfo.links.filter(link => link.kind !== MdLinkKind.Definition && !link.source.htmlAttribute && rangeIntersects(range, link.source.range));
 		if (!linksInRange.length) {
 			return [MdExtractLinkDefinitionCodeActionProvider.notOnLinkAction];
 		}
@@ -63,12 +63,12 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 
 		// Even though multiple links may be in the selection, we only generate an action for the first link we find.
 		// Creating actions for every link is overwhelming when users select all in a file
-		const targetLink = linksInRange.find(link => link.href.kind === HrefKind.External || link.href.kind === HrefKind.Internal);
+		const targetLink = linksInRange.find(canExtract);
 		if (!targetLink) {
 			return [MdExtractLinkDefinitionCodeActionProvider.alreadyRefLinkAction];
 		}
 
-		return [this.#getExtractLinkAction(doc, linkInfo, targetLink as MdInlineLink<InternalHref | ExternalHref>)];
+		return [this.#getExtractLinkAction(doc, linkInfo, targetLink)];
 	}
 
 	#isEnabled(context: lsp.CodeActionContext): boolean {
@@ -79,27 +79,22 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		return context.only.some(kind => codeActionKindContains(lsp.CodeActionKind.Refactor, kind));
 	}
 
-	#getExtractLinkAction(doc: ITextDocument, linkInfo: MdDocumentLinksInfo, targetLink: MdInlineLink<InternalHref | ExternalHref>): lsp.CodeAction {
+	#getExtractLinkAction(doc: ITextDocument, linkInfo: MdDocumentLinksInfo, targetLink: MdInlineLink<InternalHref | ExternalHref> | MdAutoLink): lsp.CodeAction {
 		const builder = new WorkspaceEditBuilder();
 		const resource = getDocUri(doc);
 		const placeholder = this.#getPlaceholder(linkInfo.definitions);
 
 		// Rewrite all inline occurrences of the link
 		for (const link of linkInfo.links) {
-			if (link.kind === MdLinkKind.Link || link.kind === MdLinkKind.AutoLink) {
-				if (this.#matchesHref(targetLink.href, link)) {
-					const targetRange = link.kind === MdLinkKind.AutoLink ? link.source.range : link.source.targetRange;
-					builder.replace(resource, targetRange, `[${placeholder}]`);
-				}
+			if (canExtract(link) && this.#matchesHref(targetLink.href, link)) {
+				const targetRange = link.kind === MdLinkKind.AutoLink ? link.source.range : link.source.targetRange;
+				builder.replace(resource, targetRange, `[${placeholder}]`);
 			}
 		}
 
 		const definitionText = getLinkTargetText(doc, targetLink).trim();
-		const autoLinkRanges = linkInfo.links.filter(link => link.kind === MdLinkKind.AutoLink).map(link => link.source.range);
-		// Rendered autolinks indicate paragraph text, not a valid definition block.
-		const definitions = (linkInfo.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[])
-			.filter(def => !autoLinkRanges.some(range => rangeContains(def.source.range, range)));
-		const defEdit = createAddDefinitionEdit(doc, definitions, [{ definitionText, placeholder }]);
+		const definitions = linkInfo.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[];
+		const defEdit = createAddDefinitionEdit(doc, definitions, [`[${placeholder}]: ${definitionText}`]);
 		builder.insert(resource, defEdit.range.start, defEdit.newText);
 
 		const renamePosition = translatePosition(targetLink.source.targetRange.start, { characterDelta: 1 });
@@ -138,9 +133,9 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 	}
 }
 
-export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions: readonly MdLinkDefinition[], newDefs: ReadonlyArray<{ definitionText: string, placeholder: string }>): lsp.TextEdit {
+export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions: readonly MdLinkDefinition[], newDefs: readonly string[]): lsp.TextEdit {
 	const defBlock = getExistingDefinitionBlock(doc, existingDefinitions);
-	const newDefText = newDefs.map(({ definitionText, placeholder }) => `[${placeholder}]: ${definitionText}`).join('\n');
+	const newDefText = newDefs.join('\n');
 
 	if (!defBlock) {
 		return lsp.TextEdit.insert({ line: doc.lineCount, character: 0 }, '\n\n' + newDefText);
@@ -148,6 +143,10 @@ export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions:
 		const line = getLine(doc, defBlock.endLine);
 		return lsp.TextEdit.insert({ line: defBlock.endLine, character: line.length }, '\n' + newDefText);
 	}
+}
+
+function canExtract(link: MdLink): link is MdInlineLink<InternalHref | ExternalHref> | MdAutoLink {
+	return link.kind !== MdLinkKind.Definition && !link.source.htmlAttribute && link.href.kind !== HrefKind.Reference;
 }
 
 function getLinkTargetText(doc: ITextDocument, link: MdInlineLink | MdAutoLink) {

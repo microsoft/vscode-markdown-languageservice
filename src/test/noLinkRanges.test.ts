@@ -32,10 +32,12 @@ suite('No link range isolation', () => {
 			assert.strictEqual(second.contains({ line, character: 7 }), false);
 		});
 
-		test(`Empty concatenation creates an independent copy on line ${line}`, () => {
+		test(`Empty concatenation remains isolated from later additions on line ${line}`, () => {
 			const source = createRanges();
 			const copy = source.concatInline([]);
-			copy.inline.add(lsp.Range.create(line, 7, line, 11));
+			const result = copy.concatInline([lsp.Range.create(line, 7, line, 11)]);
+			assert.strictEqual(result.contains({ line, character: 8 }), true);
+			assert.strictEqual(copy.contains({ line, character: 8 }), false);
 			assert.strictEqual(source.contains({ line, character: 8 }), false);
 		});
 	}

@@ -10,6 +10,11 @@ import { looksLikeMarkdownUri } from './path.js';
 import { Schemes } from './schemes.js';
 import { URI, Utils } from './vscodeUri.js';
 
+export function hasExternalScheme(link: string): boolean {
+	// A single letter can be a URI scheme, but C:\file and C:/file are drive paths.
+	return /^[a-z][a-z\d+.-]*:/i.test(link) && !/^[a-z]:(?:\\|\/(?!\/))/i.test(link);
+}
+
 /**
  * Escapes special characters so that {@linkcode linkText} can be used in an angle bracket link.
  */

@@ -33,6 +33,28 @@ async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: ls
 
 
 suite('Remove link definition code action', () => {
+	test('Should not offer to delete a definition-like paragraph continuation', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('Text', '[Guide]: /home', '', 'After'));
+		const actions = await getActions(store, doc, { line: 1, character: 3 });
+		assert.strictEqual(actions.length, 0);
+	}));
+
+	test('Should not remove the list marker of an unused or duplicate definition', withStore(async (store) => {
+		for (const text of ['- [u]: <file.md>\n  first\n- second', '1. [u]: <file.md>\n   first\n\n[u]: other.md\n\n[u]']) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			assert.strictEqual((await getActions(store, doc, { line: 0, character: text.indexOf('u') })).length, 0);
+		}
+	}));
+
+	test('Should remove a quoted definition including the title but not the next line', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'> [doc]: <git+ssh:repo>', '>"See <web:other>"', '> following text',
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 4 });
+		assert.strictEqual(actions.length, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), '> following text');
+	}));
+
 	test('Should not return code action when not on link', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`test`
@@ -107,6 +129,18 @@ suite('Remove link definition code action', () => {
 			``,
 			`more text`,
 		));
+	}));
+
+	test('Should remove all lines of an unused definition without removing following text', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[unused]:',
+			'  file.md',
+			'  "A title"',
+			'Keep this paragraph.',
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 3 });
+		assert.strictEqual(actions.length, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), 'Keep this paragraph.');
 	}));
 
 	test('Should return action when on duplicate definition', withStore(async (store) => {

@@ -122,6 +122,12 @@ export class MdDocumentInfoCache<T> extends Disposable {
 	}
 }
 
+interface WorkspaceCacheEntry<T> {
+	readonly value: Lazy<Promise<T>>;
+	readonly cts: CancellationTokenSource;
+	wake: (() => void) | undefined;
+}
+
 /**
  * Cache of information across all markdown files in the workspace.
  *
@@ -130,10 +136,7 @@ export class MdDocumentInfoCache<T> extends Disposable {
  */
 export class MdWorkspaceInfoCache<T> extends Disposable {
 
-	readonly #cache = new ResourceMap<{
-		readonly value: Lazy<Promise<T>>;
-		readonly cts: CancellationTokenSource;
-	}>();
+	readonly #cache = new ResourceMap<WorkspaceCacheEntry<T>>();
 
 	#init?: Promise<void>;
 
@@ -191,13 +194,28 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 	}
 
 	#update(document: ITextDocument): void {
-		// TODO: cancel old request?
+		const uri = getDocUri(document);
+		const previous = this.#cache.get(uri);
 
-		const cts = new CancellationTokenSource();
-		this.#cache.set(getDocUri(document), {
-			value: lazy(() => this.#getValue(document, cts.token)),
-			cts
-		});
+		const entry: WorkspaceCacheEntry<T> = {
+			cts: new CancellationTokenSource(),
+			wake: undefined,
+			value: lazy(async () => {
+				// A replacement can wake readers even if the old computation ignores cancellation.
+				const { promise: ready, resolve } = Promise.withResolvers<void>();
+				entry.wake = () => resolve();
+				const computation = this.#getValue(document, entry.cts.token);
+				computation.then(entry.wake, entry.wake);
+				await ready;
+				entry.wake = undefined;
+
+				const current = this.#cache.get(uri);
+				return current && current !== entry ? current.value.value : computation;
+			}),
+		};
+		this.#cache.set(uri, entry);
+		this.#cancelComputation(previous);
+		previous?.wake?.();
 	}
 
 	#onDidChangeDocument(document: ITextDocument) {
@@ -206,10 +224,14 @@ export class MdWorkspaceInfoCache<T> extends Disposable {
 
 	#onDidDeleteDocument(resource: URI) {
 		const entry = this.#cache.get(resource);
+		this.#cache.delete(resource);
+		this.#cancelComputation(entry);
+	}
+
+	#cancelComputation(entry: WorkspaceCacheEntry<T> | undefined) {
 		if (entry) {
 			entry.cts.cancel();
 			entry.cts.dispose();
-			this.#cache.delete(resource);
 		}
 	}
 }

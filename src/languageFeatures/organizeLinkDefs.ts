@@ -19,46 +19,70 @@ export class MdOrganizeLinkDefinitionProvider {
 	}
 
 	async getOrganizeLinkDefinitionEdits(doc: ITextDocument, options: { readonly removeUnused?: boolean }, token: lsp.CancellationToken): Promise<lsp.TextEdit[]> {
-		const links = await this.#linkProvider.getLinks(doc);
+		const { links, definitions: byLabel } = await this.#linkProvider.getLinks(doc);
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
-		const definitions = links.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[];
+		let definitions: MdLinkDefinition[] = [];
+		const fixed = new Set<MdLinkDefinition>();
+		const used = options.removeUnused ? new Set<MdLinkDefinition>() : undefined;
+		for (const link of links) {
+			if (link.kind === MdLinkKind.Definition) {
+				// Keep the entire group in place: moving just the first definition
+				// past a quoted duplicate would change which destination wins.
+				const { start, end } = link.source.range;
+				if (link.container || (link.isInParagraph && (options.removeUnused || start.line !== end.line))) {
+					fixed.add(byLabel.lookup(link.ref.text)!);
+					continue;
+				}
+				definitions.push(link);
+			} else if (used && link.href.kind === HrefKind.Reference) {
+				const target = byLabel.lookup(link.href.ref);
+				if (target) {
+					used.add(target);
+				}
+			}
+		}
+		if (fixed.size) {
+			definitions = definitions.filter(def => !fixed.has(byLabel.lookup(def.ref.text)!));
+		}
 		if (!definitions.length) {
 			return [];
 		}
 
 		const existingDefBlockRange = getExistingDefinitionBlock(doc, definitions);
 		const edits: lsp.TextEdit[] = [];
+		const kept: { definition: MdLinkDefinition; sortKey: string }[] = [];
+		for (const definition of definitions) {
+			// Equivalent labels resolve to the same first definition. A stable sort on
+			// its spelling keeps that destination first, even in sort-only mode.
+			const first = byLabel.lookup(definition.ref.text)!;
+			if (!used || used.has(first)) {
+				kept.push({ definition, sortKey: first.ref.text.trim() });
+			}
 
-		// First replace all inline definitions that are not the definition block
-		for (const group of this.#getDefinitionBlockGroups(doc, definitions)) {
-			if (!existingDefBlockRange || group.startLine < existingDefBlockRange.startLine) {
-				// Don't replace trailing newline of last definition in group
-				edits.push({
-					newText: '',
-					range: lsp.Range.create(group.startLine, 0, group.endLine, getLine(doc, group.endLine).length),
-				});
+			// Delete adjacent inline definitions together, leaving one newline per group.
+			const { start, end } = definition.source.range;
+			if (!existingDefBlockRange || start.line < existingDefBlockRange.startLine) {
+				const previous = edits.at(-1);
+				if (previous && previous.range.end.line + 1 === start.line) {
+					previous.range.end = end;
+				} else {
+					edits.push(lsp.TextEdit.del(lsp.Range.create(start, end)));
+				}
 			}
 		}
 
-		// Then replace the actual block
-		const sortedDefs = [...definitions];
-		sortedDefs.sort((a, b) => a.ref.text.localeCompare(b.ref.text));
+		kept.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+		if (!edits.length && kept.length === definitions.length && kept.every(({ definition }, i) => definition === definitions[i])) {
+			return [];
+		}
 
-		const newDefs = sortedDefs
-			.filter(def => {
-				if (!options.removeUnused) {
-					return true;
-				}
-				return links.links.some(link => {
-					return link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference && link.href.ref === def.ref.text;
-				});
-			});
-
-		const defBlock = newDefs
-			.map((def => `[${def.ref.text}]: ${def.source.hrefText}`))
+		// Emit labels at the top level. Indentation on continuation lines can be
+		// significant, for example when a title contains a line starting with '#'.
+		const defBlock = kept
+			.map(({ definition }) => doc.getText(definition.source.range).trimStart())
 			.join('\n');
 
 		if (existingDefBlockRange) {
@@ -66,16 +90,11 @@ export class MdOrganizeLinkDefinitionProvider {
 			const hasLeadingWhiteSpace = existingDefBlockRange.startLine <= 0
 				|| isEmptyOrWhitespace(getLine(doc, existingDefBlockRange.startLine - 1));
 
-			// See if we already have the expected definitions in order
-			if (!edits.length && newDefs.length === definitions.length && definitions.every((def, i) => def.ref === newDefs[i].ref)) {
-				return [];
-			}
-
 			edits.push({
-				newText: (hasLeadingWhiteSpace ? '' : '\n') + defBlock,
+				newText: (hasLeadingWhiteSpace || !defBlock ? '' : '\n') + defBlock,
 				range: lsp.Range.create(existingDefBlockRange.startLine, 0, existingDefBlockRange.endLine, getLine(doc, existingDefBlockRange.endLine).length)
 			});
-		} else {
+		} else if (defBlock) {
 			const line = this.#getLastNonWhitespaceLine(doc, definitions);
 			edits.push({
 				newText: (line === doc.lineCount - 1 ? '\n\n' : '\n') + defBlock,
@@ -86,38 +105,17 @@ export class MdOrganizeLinkDefinitionProvider {
 		return edits;
 	}
 
-	*#getDefinitionBlockGroups(doc: ITextDocument, definitions: readonly MdLinkDefinition[]): Iterable<{ readonly startLine: number, readonly endLine: number }> {
-		if (!definitions.length) {
-			return;
-		}
-
-		let i = 0;
-		const startDef = definitions[i];
-		let endDef = startDef;
-		for (; i < definitions.length - 1; ++i) {
-			const nextDef = definitions[i + 1];
-			if (nextDef.source.range.start.line === endDef.source.range.start.line + 1) {
-				endDef = nextDef;
-			} else {
-				break;
-			}
-		}
-
-		yield { startLine: startDef.source.range.start.line, endLine: endDef.source.range.start.line };
-		yield* this.#getDefinitionBlockGroups(doc, definitions.slice(i + 1));
-	}
-
 	#getLastNonWhitespaceLine(doc: ITextDocument, orderedDefinitions: readonly MdLinkDefinition[]): number {
 		const lastDef = orderedDefinitions[orderedDefinitions.length - 1];
 		const textAfter = doc.getText(lsp.Range.create(lastDef.source.range.end.line + 1, 0, maxLspUInt, 0));
 		const lines = textAfter.split(/\r\n|\n/g);
 		for (let i = lines.length - 1; i >= 0; --i) {
 			if (!isEmptyOrWhitespace(lines[i])) {
-				return lastDef.source.range.start.line + 1 + i;
+				return lastDef.source.range.end.line + 1 + i;
 			}
 		}
 
-		return lastDef.source.range.start.line;
+		return lastDef.source.range.end.line;
 	}
 }
 
@@ -131,16 +129,16 @@ export function getExistingDefinitionBlock(doc: ITextDocument, orderedDefinition
 	const textAfter = doc.getText(lsp.Range.create(lastDef.source.range.end.line + 1, 0, maxLspUInt, 0));
 	if (isEmptyOrWhitespace(textAfter)) {
 		let prevDef = lastDef;
-		for (let i = orderedDefinitions.length - 1; i >= 0; --i) {
+		for (let i = orderedDefinitions.length - 2; i >= 0; --i) {
 			const def = orderedDefinitions[i];
-			if (def.source.range.start.line < prevDef.source.range.start.line - 1) {
+			if (def.source.range.end.line < prevDef.source.range.start.line - 1) {
 				break;
 			}
 			prevDef = def;
 		}
 		return {
 			startLine: prevDef.source.range.start.line,
-			endLine: lastDef.source.range.start.line
+			endLine: lastDef.source.range.end.line
 		};
 	}
 

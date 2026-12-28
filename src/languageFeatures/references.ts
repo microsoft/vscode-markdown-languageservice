@@ -8,8 +8,7 @@ import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { MdTableOfContentsProvider, TocHeaderEntry, TocHtmlIdEntry } from '../tableOfContents.js';
 import { findLinkAtPosition, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
-import { translatePosition } from '../types/position.js';
-import { areRangesEqual, modifyRange, rangeContains } from '../types/range.js';
+import { areRangesEqual, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { Disposable } from '../util/dispose.js';
 import { isSameResource, looksLikeMarkdownUri, looksLikePathToResource } from '../util/path.js';
@@ -211,12 +210,12 @@ export class MdReferencesProvider extends Disposable {
 				return [];
 			}
 			const refs = getMatchingReferenceLinks(docLinks, sourceLink, toc);
-			return refs.length ? refs.map(link => ({
+			return refs.length ? refs.map(({ link, range }) => ({
 				kind: MdReferenceKind.Link,
 				isTriggerLocation: link === sourceLink,
 				isDefinition: link.kind === MdLinkKind.Definition,
 				link,
-				location: { uri: document.uri, range: this.#getPathRange(link) },
+				location: { uri: document.uri, range },
 			})) : undefined;
 		}
 
@@ -315,23 +314,14 @@ export class MdReferencesProvider extends Disposable {
 			}
 
 			const isTriggerLocation = !!sourceLink && sourceLink.source.resource.fsPath === link.source.resource.fsPath && areRangesEqual(sourceLink.source.hrefRange, link.source.hrefRange);
-			const pathRange = this.#getPathRange(link);
 			yield {
 				kind: MdReferenceKind.Link,
 				isTriggerLocation,
 				isDefinition: false,
 				link,
-				location: { uri: link.source.resource.toString(), range: pathRange },
+				location: { uri: link.source.resource.toString(), range: link.source.hrefPathRange },
 			};
 		}
 	}
 
-	/**
-	 * Get just the range of the file path, dropping the fragment
-	 */
-	#getPathRange(link: MdLink): lsp.Range {
-		return link.source.hrefFragmentRange
-			? modifyRange(link.source.hrefRange, undefined, translatePosition(link.source.hrefFragmentRange.start, { characterDelta: -1 }))
-			: link.source.hrefRange;
-	}
 }

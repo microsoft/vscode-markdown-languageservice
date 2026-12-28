@@ -155,6 +155,16 @@ suite('Diagnostic Computer', () => {
 		assertDiagnosticsEqual(diagnostics, []);
 	}));
 
+	test('Should validate relative files but not external scheme destinations', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[repo](git+ssh://example.org/a) [a](web.v1://example.org/b) [b](web2://example.org/c) [c](x://example.org/d)',
+			'[missing](./git+ssh:notes.md)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace);
+		assert.deepStrictEqual(diagnostics.map(d => doc.getText(d.range)), ['./git+ssh:notes.md']);
+	}));
+
 	test('Should not generate diagnostics for email autolink', withStore(async (store) => {
 		const doc1 = new InMemoryDocument(workspacePath('doc1.md'), joinLines(
 			`a <user@example.com> c`,
@@ -247,6 +257,42 @@ suite('Diagnostic Computer', () => {
 
 		const diagnostics = await getComputedDiagnostics(store, doc1, workspace, { ignoreLinks: ['/images/**/*.png'] });
 		assertDiagnosticsEqual(diagnostics, []);
+	}));
+
+	test('ignoreLinks should match missing reference labels without hiding other warnings', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[TOC]',
+			'[see][custom-note]',
+			'[custom-tip][]',
+			'[TOC][missing]',
+			'[toc]',
+			'[see][!NOTE]',
+			'[x](missing.md)',
+			'[x](#missing)',
+			'[x](other.md#missing)',
+		));
+		const other = new InMemoryDocument(workspacePath('other.md'), '');
+		const workspace = store.add(new InMemoryWorkspace([doc, other]));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { ignoreLinks: ['TOC', 'custom-*', '!NOTE'] });
+		assertDiagnosticsEqual(orderDiagnosticsByRange(diagnostics), [
+			lsp.Range.create(3, 6, 3, 13),
+			lsp.Range.create(6, 4, 6, 14),
+			lsp.Range.create(7, 4, 7, 12),
+			lsp.Range.create(8, 12, 8, 20),
+		]);
+	}));
+
+	test('ignoreLinks should treat a leading negative extglob as literal text', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[see][!(note)] [see][!NOTE] [missing] [x](other.md) [x](#missing)',
+			String.raw`[see][!(note\|draft)] [y](!(docs)/a.png)`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, {
+			ignoreLinks: ['', '!(NOTE)', String.raw`!(NOTE\|DRAFT)`, '!(docs)/*.+(jpg|png)'],
+		});
+		assert.deepStrictEqual(orderDiagnosticsByRange(diagnostics).map(d => doc.getText(d.range)), ['!NOTE', 'missing', 'other.md', '#missing']);
 	}));
 
 	test('ignoreLinks should support ignoring header', withStore(async (store) => {
@@ -455,6 +501,74 @@ suite('Diagnostic Computer', () => {
 			lsp.Range.create(0, 1, 0, 4),
 			lsp.Range.create(2, 1, 2, 4),
 		]);
+	}));
+
+	test('Should generate diagnostics for duplicate link definitions that differ in case or surrounding whitespace', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`[def]: http://example.com`,
+			`[other]: http://example.com`,
+			`[DEF]: http://example.com/other`,
+			`[ def ]: http://example.com/another`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace, { validateUnusedLinkDefinitions: DiagnosticLevel.ignore });
+		assertDiagnosticsEqual(diagnostics, [
+			lsp.Range.create(0, 1, 0, 4),
+			lsp.Range.create(2, 1, 2, 4),
+			lsp.Range.create(3, 1, 3, 6),
+		]);
+	}));
+
+	test('Should match duplicate definitions across whitespace and Unicode case variants', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`[one][a b] [two][STRASSE]`,
+			``,
+			`[a  b]: https://example.com/1`,
+			`[a\tb]: https://example.com/2`,
+			`[stra\u00dfe]: https://example.com/3`,
+			`[STRASSE]: https://example.com/4`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace);
+		assertDiagnosticsEqual(diagnostics, [
+			lsp.Range.create(2, 1, 2, 5),
+			lsp.Range.create(3, 1, 3, 4),
+			lsp.Range.create(4, 1, 4, 7),
+			lsp.Range.create(5, 1, 5, 8),
+		]);
+	}));
+
+	for (const [name, first, second] of [
+		['composed and decomposed accents', 'caf\u00e9', 'cafe\u0301'],
+		['dotless i and I', '\u0131', 'I'],
+		['non-breaking and regular spaces', 'a\u00a0b', 'a b'],
+	]) {
+		test(`Should not report ${name} as duplicate definitions`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				`[one][${first}] [two][${second}]`,
+				``,
+				`[${first}]: https://example.com/1`,
+				`[${second}]: https://example.com/2`,
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
+		}));
+	}
+
+	test('Should match references and definitions with non-breaking spaces at the edges', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`[link][\u00a0foo] [bar\u00a0] [baz\u00a0][]`,
+			``,
+			`[\u00a0foo]: https://example.com/1`,
+			`[bar\u00a0]: https://example.com/2`,
+			`[baz\u00a0]: https://example.com/3`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
 	}));
 
 	test('Should not mark image reference as unused (#131)', withStore(async (store) => {
@@ -706,6 +820,16 @@ suite('Diagnostic Computer — HTML id anchors', () => {
 
 		const diagnostics = await getComputedDiagnostics(store, doc, workspace);
 		assertDiagnosticsEqual(diagnostics, []);
+	}));
+
+	test('Should recognize an unquoted HTML id after a quoted data-id', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			`<div data-id="preview" id=target></div>`,
+			``,
+			`[link](#target)`,
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
 	}));
 
 	test('Should still generate diagnostic for link to non-existent fragment even with HTML ids present', withStore(async (store) => {

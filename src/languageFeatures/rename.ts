@@ -13,10 +13,11 @@ import { MdTableOfContentsProvider, TableOfContents, TocHeaderEntry } from '../t
 import { HrefKind, InternalHref, MdLink, MdLinkKind, MdLinkSource } from '../types/documentLink.js';
 import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument.js';
 import { arePositionsEqual, translatePosition } from '../types/position.js';
-import { modifyRange, rangeContains, rangeIntersects } from '../types/range.js';
+import { rangeContains, rangeIntersects } from '../types/range.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../util/editBuilder.js';
-import { escapeForAngleBracketLink, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks.js';
+import { escapeHtmlAttribute } from '../util/mdBuilder.js';
+import { escapeForAngleBracketLink, hasExternalScheme, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks.js';
 import { computeRelativePath } from '../util/path.js';
 import { tryDecodeUri } from '../util/uri.js';
 import { URI, Utils } from '../util/vscodeUri.js';
@@ -102,12 +103,13 @@ export class MdRenameProvider {
 					}
 				}
 
+				const source = triggerRef.link.source;
 				if (triggerRef.link.href.kind === HrefKind.External) {
-					return { range: triggerRef.link.source.hrefRange, placeholder: document.getText(triggerRef.link.source.hrefRange) };
+					return { range: source.hrefRange, placeholder: source.hrefText };
 				}
 
 				// See if we are renaming the fragment or the path
-				const { hrefFragmentRange } = triggerRef.link.source;
+				const { hrefFragmentRange } = source;
 				if (hrefFragmentRange && rangeContains(hrefFragmentRange, position)) {
 					const headerDeclaration = this.#findHeaderDeclaration(allRefsInfo.references);
 					if (headerDeclaration) {
@@ -120,11 +122,8 @@ export class MdRenameProvider {
 					return { range: hrefFragmentRange, placeholder: document.getText(hrefFragmentRange) };
 				}
 
-				const range = getFilePathRange(triggerRef.link);
-				if (!range) {
-					throw new RenameNotSupportedAtLocationError();
-				}
-				return { range, placeholder: tryDecodeUri(document.getText(range)) };
+				const path = source.htmlAttribute ? source.hrefText.split('#', 1)[0] : source.hrefPathText;
+				return { range: source.hrefPathRange, placeholder: tryDecodeUri(path) };
 			}
 		}
 	}
@@ -215,15 +214,6 @@ export class MdRenameProvider {
 		let replacement = newHeaderText;
 
 		const existingHeader = allRefsInfo.references.find(x => x.kind === MdReferenceKind.Header);
-		const replaceLink = (ref: MdLinkReference, text: string) => {
-			const range = ref.link.source.hrefFragmentRange ?? ref.location.range;
-			// Replacing the title already removes any links embedded in it.
-			if (existingHeader && ref.location.uri === existingHeader.location.uri && rangeIntersects(existingHeader.header.idDeclarationLocation.range, range)) {
-				return;
-			}
-			builder.replace(ref.link.source.resource, range, text);
-		};
-
 		if (existingHeader) {
 			// If there's a real header we're renaming, we need to handle cases where there are duplicate header ids.
 			// There are two cases of this to consider:
@@ -306,7 +296,7 @@ export class MdRenameProvider {
 
 				for (const ref of refs) {
 					if (ref.kind === MdReferenceKind.Link) {
-						replaceLink(ref, slug);
+						this.#replaceFragment(builder, ref, slug, existingHeader);
 					}
 				}
 			}
@@ -323,18 +313,38 @@ export class MdRenameProvider {
 					break;
 
 				case MdReferenceKind.Link:
-					replaceLink(ref, !ref.link.source.hrefFragmentRange || ref.link.href.kind === HrefKind.External ? newHeaderText : newSlug.value);
+					this.#replaceFragment(builder, ref, !ref.link.source.hrefFragmentRange || ref.link.href.kind === HrefKind.External ? newHeaderText : newSlug.value, existingHeader);
 					break;
 			}
 		}
 		return builder.getEdit();
 	}
 
+	#replaceFragment(builder: WorkspaceEditBuilder, ref: MdLinkReference, fragment: string, existingHeader: MdHeaderReference | undefined): void {
+		const source = ref.link.source;
+		const range = source.hrefFragmentRange ?? ref.location.range;
+		// Replacing the title already removes any links embedded in it.
+		if (existingHeader && ref.location.uri === existingHeader.location.uri && rangeIntersects(existingHeader.header.idDeclarationLocation.range, range)) {
+			return;
+		}
+
+		if (source.htmlAttribute) {
+			const separator = source.htmlAttribute.fragmentSeparator;
+			// A new leading digit can otherwise extend an unterminated character reference.
+			if ((/^&#x[\da-f]+$/i.test(separator) && /^[\da-f]/i.test(fragment)) || (/^&#\d+$/.test(separator) && /^\d/.test(fragment))) {
+				fragment = ';' + fragment;
+			}
+			fragment = escapeHtmlAttribute(fragment);
+		}
+		builder.replace(source.resource, range, fragment);
+	}
+
 	#renameExternalLink(allRefsInfo: MdReferencesResponse, newName: string): lsp.WorkspaceEdit {
 		const builder = new WorkspaceEditBuilder();
 		for (const ref of allRefsInfo.references) {
 			if (ref.kind === MdReferenceKind.Link) {
-				builder.replace(ref.link.source.resource, ref.location.range, newName);
+				const source = ref.link.source;
+				builder.replace(source.resource, ref.location.range, source.htmlAttribute ? escapeHtmlAttribute(newName) : newName);
 			}
 		}
 		return builder.getEdit();
@@ -352,9 +362,7 @@ export class MdRenameProvider {
 				continue;
 			}
 			const { link } = ref;
-			if (link.kind === MdLinkKind.Definition) {
-				builder.replace(link.source.resource, link.ref.range, newName);
-			} else if (link.href.kind === HrefKind.Reference && link.href.form !== 'full' && toc.lookupByPosition(link.source.hrefRange.start)?.kind === 'header') {
+			if (link.href.kind === HrefKind.Reference && link.href.form !== 'full' && toc.lookupByPosition(link.source.hrefRange.start)?.kind === 'header') {
 				// Make the label explicit so the visible heading text and its slug stay unchanged.
 				const end = link.source.range.end;
 				if (link.href.form === 'shortcut') {
@@ -415,13 +423,6 @@ export function getLinkRenameText(workspace: IWorkspace, source: MdLinkSource, n
 	return computeRelativePath(source.resource, newPath, preferDotSlash);
 }
 
-export function getFilePathRange(link: MdLink): lsp.Range {
-	if (link.source.hrefFragmentRange) {
-		return modifyRange(link.source.hrefRange, undefined, translatePosition(link.source.hrefFragmentRange.start, { characterDelta: -1 }));
-	}
-	return link.source.hrefRange;
-}
-
 function newPathWithFragmentIfNeeded(newPath: string, link: MdLink): string {
 	if (link.href.kind === HrefKind.Internal && link.href.fragment) {
 		return newPath + '#' + link.href.fragment;
@@ -433,8 +434,15 @@ export function getLinkRenameEdit(link: MdLink, newPathText: string): lsp.TextEd
 	const linkRange = link.source.hrefRange;
 
 	// TODO: this won't be correct if the file name contains `\`
-	newPathText = newPathWithFragmentIfNeeded(newPathText.replace(/\\/g, '/'), link);
+	newPathText = newPathText.replace(/\\/g, '/');
+	if (hasExternalScheme(newPathText)) {
+		newPathText = './' + newPathText;
+	}
+	if (link.source.htmlAttribute) {
+		return { range: link.source.hrefPathRange, newText: escapeHtmlAttribute(newPathText) };
+	}
 
+	newPathText = newPathWithFragmentIfNeeded(newPathText, link);
 	if (link.source.isAngleBracketLink) {
 		if (!needsAngleBracketLink(newPathText)) {
 			// Remove the angle brackets

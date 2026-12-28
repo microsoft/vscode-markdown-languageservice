@@ -7,7 +7,7 @@ import * as l10n from '@vscode/l10n';
 import * as lsp from 'vscode-languageserver-protocol';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
 import { comparePosition, translatePosition } from '../../types/position.js';
-import { rangeIntersects } from '../../types/range.js';
+import { rangeContains, rangeIntersects } from '../../types/range.js';
 import { getDocUri, getLine, ITextDocument } from '../../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
 import { isSameResource } from '../../util/path.js';
@@ -95,7 +95,10 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		}
 
 		const definitionText = getLinkTargetText(doc, targetLink).trim();
-		const definitions = linkInfo.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[];
+		const autoLinkRanges = linkInfo.links.filter(link => link.kind === MdLinkKind.AutoLink).map(link => link.source.range);
+		// Rendered autolinks indicate paragraph text, not a valid definition block.
+		const definitions = (linkInfo.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[])
+			.filter(def => !autoLinkRanges.some(range => rangeContains(def.source.range, range)));
 		const defEdit = createAddDefinitionEdit(doc, definitions, [{ definitionText, placeholder }]);
 		builder.insert(resource, defEdit.range.start, defEdit.newText);
 

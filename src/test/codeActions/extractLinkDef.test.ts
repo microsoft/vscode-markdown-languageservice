@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import * as assert from 'assert';
+import MarkdownIt from 'markdown-it';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../../config.js';
 import { MdExtractLinkDefinitionCodeActionProvider } from '../../languageFeatures/codeActions/extractLinkDef.js';
@@ -46,7 +47,22 @@ suite('Extract link definition code action', () => {
 			const doc = new InMemoryDocument(workspacePath('test.md'), `[ref]: /target${suffix} <https://example.com>`);
 			const actions = await getActions(store, doc, doc.positionAt(doc.getText().indexOf('https:') + 1));
 			assertActiveActionCount(actions, 1);
-			assert.ok(actions[0].edit);
+			const edited = applyActionEdit(doc, actions[0]);
+			assert.strictEqual(edited, joinLines(`[ref]: /target${suffix} [def]`, '', '[def]: https://example.com'));
+			assert.match(new MarkdownIt().render(edited), /href="https:\/\/example\.com"/);
+		}));
+	}
+	for (const before of ['[existing]: /other\n\n', '']) {
+		test(`Extraction ignores a trailing definition-like paragraph when finding the insertion block: ${!!before}`, withStore(async (store) => {
+			const text = before + '[first]: /target <https://example.com>\n[last]: /target <https://other.example>';
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const actions = await getActions(store, doc, doc.positionAt(text.indexOf('https://example.com') + 1));
+			assertActiveActionCount(actions, 1);
+			const edited = applyActionEdit(doc, actions[0]);
+			assert.strictEqual(edited, before + '[first]: /target [def]\n[last]: /target <https://other.example>\n\n[def]: https://example.com');
+			const rendered = new MarkdownIt().render(edited);
+			assert.match(rendered, /href="https:\/\/example\.com"/);
+			assert.match(rendered, /href="https:\/\/other\.example"/);
 		}));
 	}
 	test('Should extract a restored autolink into an existing valid definition block', withStore(async (store) => {

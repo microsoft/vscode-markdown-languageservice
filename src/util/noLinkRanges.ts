@@ -19,7 +19,12 @@ class InlineRanges {
 	readonly #map: Map</* line number */ number, lsp.Range[]>;
 
 	private constructor(data?: ReadonlyMap<number, lsp.Range[]>) {
-		this.#map = new Map(data);
+		this.#map = new Map();
+		if (data) {
+			for (const [line, ranges] of data) {
+				this.#map.set(line, ranges.slice());
+			}
+		}
 	}
 
 	public get(line: number): lsp.Range[] {

@@ -8,7 +8,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../config.js';
 import { MdLinkComputer, MdLinkProvider } from '../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { noopToken } from '../util/cancellation.js';
 import { URI } from '../util/vscodeUri.js';
@@ -50,6 +50,19 @@ suite('Link computer', () => {
 	test('Should not return anything for empty document', async () => {
 		const links = await getLinksForText('');
 		assertLinksEqual(links, []);
+	});
+
+	test('Autolink exclusions must not hide reference links on inline-code lines', async () => {
+		const links = await getLinksForText(joinLines('[label]: /dest `code` [ref]', '', '[ref]: /reference'));
+		const references = links.filter(link => link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference);
+		assert.strictEqual(references.length, 1);
+		assert.strictEqual(references[0].source.hrefText, 'ref');
+	});
+
+	test('Autolink exclusions must not hide HTML links on inline-code lines', async () => {
+		const links = await getLinksForText('[label]: /dest `code` <img src="image.png">');
+		const htmlLinks = links.filter(link => link.kind === MdLinkKind.Link && link.source.hrefText === 'image.png');
+		assert.strictEqual(htmlLinks.length, 1);
 	});
 
 	test('Should not return anything for simple document without links', async () => {

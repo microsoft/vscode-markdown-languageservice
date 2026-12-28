@@ -602,6 +602,34 @@ suite('Rename', () => {
 	});
 
 	suite('Reference rename', () => {
+		test('Rename in a heading should ignore a definition-like paragraph continuation', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'# See [Guide]', '', '[jump](#see-guide)', '', 'Paragraph', '[Guide]: /home',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 8 }, 'Manual', workspace);
+			const change = edit?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines(
+				'# Manual', '', '[jump](#manual)', '', 'Paragraph', '[Guide]: /home',
+			));
+		}));
+
+		test('Rename in a heading should follow a reference defined in a blockquote', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'# See [Guide]', '', '[jump](#see-guide)', '', '> [guide]: /home',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+
+			const edit = await getRenameEdits(store, doc, { line: 0, character: 8 }, 'Manual', workspace);
+			const change = edit?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines(
+				'# See [Guide][Manual]', '', '[jump](#see-guide)', '', '> [Manual]: /home',
+			));
+		}));
+
 		test('Rename should preserve the displayed text of shortcut and collapsed references in headings', withStore(async (store) => {
 			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 				'# [Guide]',

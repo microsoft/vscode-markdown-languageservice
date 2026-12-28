@@ -612,11 +612,11 @@ export interface MdDocumentLinksInfo {
 export function getMatchingReferenceLinks(links: readonly MdLink[], trigger: MdLink, toc: TableOfContents) {
 	const ref = trigger.kind === MdLinkKind.Definition ? trigger.ref.text : trigger.source.hrefText;
 	const matches = Array.from(getReferenceLabelMatches(links, ref));
-	if (matches.some(({ link }) => link.kind === MdLinkKind.Definition)) {
+	if (matches.some(({ link }) => link.kind === MdLinkKind.Definition && !link.isInParagraph)) {
 		return matches;
 	}
 
-	// Without a definition, bracketed text in a heading belongs to the title.
+	// Without a block definition, bracketed text in a heading belongs to the title.
 	const inHeading = (link: MdLink) => toc.lookupByPosition(link.source.hrefRange.start)?.kind === 'header';
 	return inHeading(trigger) ? [] : matches.filter(({ link }) => !inHeading(link));
 }

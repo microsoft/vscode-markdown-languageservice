@@ -5,7 +5,7 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { findLinkAtPosition, HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { findLinkAtPosition, HrefKind, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
 import { rangeContains } from '../types/range.js';
 import { ITextDocument } from '../types/textDocument.js';
 import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
@@ -37,29 +37,31 @@ export class MdDefinitionProvider {
 		}
 
 		const link = findLinkAtPosition(docLinks, position);
+		let definition: MdLinkDefinition | undefined;
 		if (link) {
-			if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
-				return this.#getDefinitionOfRef(link.ref.text, docLinks);
-			}
-			const definition = await this.#getDefinitionOfLink(link, docLinks, token);
-			if (definition || link.href.kind !== HrefKind.Reference) {
-				return definition;
+			if (link.href.kind === HrefKind.Reference || (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position))) {
+				const ref = link.kind === MdLinkKind.Definition ? link.ref.text : link.source.hrefText;
+				definition = new LinkDefinitionSet(docLinks).lookup(ref);
+			} else {
+				return this.#getDefinitionOfLink(link, token);
 			}
 		}
 
-		const toc = await this.#tocProvider.getForDocument(document);
-		if (token.isCancellationRequested) {
-			return [];
+		if (!definition || definition.isInParagraph) {
+			const toc = await this.#tocProvider.getForDocument(document);
+			if (token.isCancellationRequested) {
+				return [];
+			}
+			const header = toc.lookupByPosition(position);
+			if (header) {
+				return header.declarationLocation;
+			}
 		}
-		return toc.lookupByPosition(position)?.declarationLocation;
+		return definition ? { range: definition.source.range, uri: definition.source.resource.toString() } : undefined;
 	}
 
-	async #getDefinitionOfLink(sourceLink: MdLink, allLinksInFile: readonly MdLink[], token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
-		if (sourceLink.href.kind === HrefKind.Reference) {
-			return this.#getDefinitionOfRef(sourceLink.href.ref, allLinksInFile);
-		}
-
-		if (sourceLink.href.kind === HrefKind.External || !sourceLink.href.fragment) {
+	async #getDefinitionOfLink(sourceLink: MdLink, token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
+		if (sourceLink.href.kind !== HrefKind.Internal || !sourceLink.href.fragment) {
 			return undefined;
 		}
 
@@ -70,11 +72,5 @@ export class MdDefinitionProvider {
 
 		const toc = await this.#tocProvider.get(resolvedResource);
 		return toc?.lookupByFragment(sourceLink.href.fragment)?.declarationLocation;
-	}
-
-	#getDefinitionOfRef(ref: string, allLinksInFile: readonly MdLink[]) {
-		const allDefinitions = new LinkDefinitionSet(allLinksInFile);
-		const def = allDefinitions.lookup(ref);
-		return def ? { range: def.source.range, uri: def.source.resource.toString() } : undefined;
 	}
 }

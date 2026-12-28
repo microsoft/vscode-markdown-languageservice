@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import * as assert from 'assert';
+import MarkdownIt from 'markdown-it';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../../config.js';
 import { MdExtractLinkDefinitionCodeActionProvider } from '../../languageFeatures/codeActions/extractLinkDef.js';
@@ -31,6 +32,46 @@ function assertActiveActionCount(actions: readonly lsp.CodeAction[], expectedCou
 }
 
 suite('Extract link definition code action', () => {
+	for (const text of [
+		'> [ref]: <https://example.com>',
+		'[ref]: /target\n  "title <https://example.com>"',
+	]) {
+		test(`Should not extract parser-consumed definition content: ${text}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const actions = await getActions(store, doc, doc.positionAt(text.indexOf('https:') + 1));
+			assertActiveActionCount(actions, 0);
+		}));
+	}
+	for (const suffix of ['', ' "title"']) {
+		test(`Should extract a real autolink after an invalid definition prefix: ${suffix}`, withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[ref]: /target${suffix} <https://example.com>`);
+			const actions = await getActions(store, doc, doc.positionAt(doc.getText().indexOf('https:') + 1));
+			assertActiveActionCount(actions, 1);
+			const edited = applyActionEdit(doc, actions[0]);
+			assert.strictEqual(edited, joinLines(`[ref]: /target${suffix} [def]`, '', '[def]: https://example.com'));
+			assert.match(new MarkdownIt().render(edited), /href="https:\/\/example\.com"/);
+		}));
+	}
+	for (const before of ['[existing]: /other\n\n', '']) {
+		test(`Extraction ignores a trailing definition-like paragraph when finding the insertion block: ${!!before}`, withStore(async (store) => {
+			const text = before + '[first]: /target <https://example.com>\n[last]: /target <https://other.example>';
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const actions = await getActions(store, doc, doc.positionAt(text.indexOf('https://example.com') + 1));
+			assertActiveActionCount(actions, 1);
+			const edited = applyActionEdit(doc, actions[0]);
+			assert.strictEqual(edited, before + '[first]: /target [def]\n[last]: /target <https://other.example>\n\n[def]: https://example.com');
+			const rendered = new MarkdownIt().render(edited);
+			assert.match(rendered, /href="https:\/\/example\.com"/);
+			assert.match(rendered, /href="https:\/\/other\.example"/);
+		}));
+	}
+	test('Should extract a restored autolink into an existing valid definition block', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[ref]: /target <https://example.com>', '', '[existing]: /other'));
+		const actions = await getActions(store, doc, { line: 0, character: 20 });
+		assertActiveActionCount(actions, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[ref]: /target [def]', '', '[existing]: /other', '[def]: https://example.com'));
+	}));
+
 	test('Should return disabled code action when not on link', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`test`
@@ -298,6 +339,45 @@ suite('Extract link definition code action', () => {
 			``,
 			`[def]: http://example.com`,
 		));
+	}));
+
+	for (const prefix of ['', '!']) {
+		for (const title of ['', ' "title"']) {
+			for (const onDestination of [false, true]) {
+				test(`Extract should handle angle bracket ${prefix || 'normal'} link ${title} from ${onDestination ? 'destination' : 'text'}`, withStore(async (store) => {
+					const text = `${prefix}[text](<https://example.com>${title})`;
+					const doc = new InMemoryDocument(workspacePath('test.md'), text);
+					const actions = await getActions(store, doc, doc.positionAt(onDestination ? text.indexOf('https:') + 1 : 3));
+					assertActiveActionCount(actions, 1);
+					assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(
+						`${prefix}[text][def]`,
+						``,
+						`[def]: <https://example.com>${title}`,
+					));
+				}));
+			}
+		}
+	}
+
+	test('Extract should handle matching bracketed links and standalone autolinks', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			`[text](<https://example.com>)`,
+			`![alt](<https://example.com>) <https://example.com>`,
+		));
+		const actions = await getActions(store, doc, { line: 0, character: 3 });
+		assertActiveActionCount(actions, 1);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(
+			`[text][def]`,
+			`![alt][def] [def]`,
+			``,
+			`[def]: <https://example.com>`,
+		));
+	}));
+
+	test('Extract should be disabled on angle bracket reference definition destinations', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), `[ref]: <https://example.com>`);
+		const actions = await getActions(store, doc, { line: 0, character: 12 });
+		assertActiveActionCount(actions, 0);
 	}));
 
 	test('Extract should replace a bracketed destination once and leave HTML attributes alone', withStore(async (store) => {

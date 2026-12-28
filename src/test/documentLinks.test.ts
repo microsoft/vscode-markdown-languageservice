@@ -52,6 +52,65 @@ suite('Link computer', () => {
 		assertLinksEqual(links, []);
 	});
 
+	for (const prefix of ['> ', '>> ', '- ', '> - ']) {
+		test(`Should exclude definition autolinks inside container ${prefix}`, async () => {
+			const links = await getLinksForText(`${prefix}[ref]: <https://example.com>`);
+			assert.strictEqual(links.filter(link => link.kind === MdLinkKind.AutoLink).length, 0);
+		});
+	}
+
+	for (const prefix of ['', '> ']) {
+		for (const quote of ['"', '\'', '(']) {
+			const endQuote = quote === '(' ? ')' : quote;
+			test(`Should exclude continuation titles: ${prefix}, ${quote}`, async () => {
+				const links = await getLinksForText(joinLines(
+					`${prefix}[ref]: https://example.com`,
+					`${prefix}  ${quote}title <https://other.example>${endQuote}`,
+				));
+				assert.strictEqual(links.filter(link => link.kind === MdLinkKind.AutoLink).length, 0);
+			});
+		}
+	}
+
+	for (const text of [
+		'[ref]: /target <https://example.com>',
+		'[ref]: /target "title" <https://example.com>',
+		'> [ref]: /target <https://example.com>',
+		'paragraph\n[ref]: <https://example.com>',
+	]) {
+		test(`Should retain a real autolink after an invalid definition: ${text}`, async () => {
+			const links = await getLinksForText(text);
+			const autoLinks = links.filter(link => link.kind === MdLinkKind.AutoLink);
+			assert.strictEqual(autoLinks.length, 1);
+			assert.strictEqual(autoLinks[0].source.hrefText, 'https://example.com');
+		});
+	}
+
+	for (const separator of ['', '\n']) {
+		test(`Definition exclusion stops before a rendered following line: ${JSON.stringify(separator)}`, async () => {
+			const links = await getLinksForText(`[ref]: /target\n${separator}<https://example.com>`);
+			assert.strictEqual(links.filter(link => link.kind === MdLinkKind.AutoLink).length, 1);
+		});
+	}
+
+	test('Code-like text inside a multiline definition title does not split its exclusion', async () => {
+		const links = await getLinksForText(joinLines('[ref]: /target', '  "title', '`code`', '<https://other.example>"'));
+		assert.strictEqual(links.filter(link => link.kind === MdLinkKind.AutoLink).length, 0);
+	});
+
+	test('Autolink exclusions must not hide reference links on inline-code lines', async () => {
+		const links = await getLinksForText(joinLines('[label]: /dest `code` [ref]', '', '[ref]: /reference'));
+		const references = links.filter(link => link.kind === MdLinkKind.Link && link.href.kind === HrefKind.Reference);
+		assert.strictEqual(references.length, 1);
+		assert.strictEqual(references[0].source.hrefText, 'ref');
+	});
+
+	test('Autolink exclusions must not hide HTML links on inline-code lines', async () => {
+		const links = await getLinksForText('[label]: /dest `code` <img src="image.png">');
+		const htmlLinks = links.filter(link => link.kind === MdLinkKind.Link && link.source.hrefText === 'image.png');
+		assert.strictEqual(htmlLinks.length, 1);
+	});
+
 	test('Should not return anything for simple document without links', async () => {
 		const links = await getLinksForText(joinLines(
 			'# a',
@@ -489,6 +548,52 @@ suite('Link computer', () => {
 		assertLinksEqual(links, [
 			lsp.Range.create(0, 5, 0, 23)
 		]);
+	});
+
+	for (const prefix of ['', '!']) {
+		for (const title of ['', ' "title <https://other.example>"']) {
+			test(`Should not find autolinks inside ${prefix || 'normal'} link destinations or titles ${title}`, async () => {
+				const text = `${prefix}[text](<https://example.com>\n${title})`;
+				const links = await getLinksForText(text);
+				assertLinksEqual(links, [{
+					range: lsp.Range.create(0, 8 + prefix.length, 0, 27 + prefix.length),
+					sourceText: 'https://example.com',
+				}]);
+				assert.strictEqual(links[0].kind, MdLinkKind.Link);
+			});
+		}
+	}
+
+	for (const text of [
+		`[ref]: <https://example.com>`,
+		`[ref]: <https://example.com> "title <https://other.example>"`,
+		`[ref]: https://example.com 'title <https://other.example>'`,
+	]) {
+		test(`Should not find autolinks inside reference definitions: ${text}`, async () => {
+			const links = await getLinksForText(text);
+			const hrefStart = text.indexOf('https://example.com');
+			assertLinksEqual(links, [{
+				range: lsp.Range.create(0, hrefStart, 0, hrefStart + 'https://example.com'.length),
+				sourceText: 'https://example.com',
+			}]);
+			assert.strictEqual(links[0].kind, MdLinkKind.Definition);
+		});
+	}
+
+	test('Should still find standalone autolinks next to inline links and definitions', async () => {
+		const links = await getLinksForText(joinLines(
+			`[text](<https://example.com>)<https://example.com>`,
+			``,
+			`[ref]: <https://example.com>`,
+			`<https://example.com>`,
+		));
+		assertLinksEqual(links, [
+			lsp.Range.create(0, 8, 0, 27),
+			lsp.Range.create(2, 8, 2, 27),
+			lsp.Range.create(0, 30, 0, 49),
+			lsp.Range.create(3, 1, 3, 20),
+		]);
+		assert.deepStrictEqual(links.map(link => link.kind), [MdLinkKind.Link, MdLinkKind.Definition, MdLinkKind.AutoLink, MdLinkKind.AutoLink]);
 	});
 
 	test('Should distinguish URI schemes from drive letters and relative filenames', async () => {

@@ -6,8 +6,9 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
+import { githubSlugifier } from '../slugify.js';
 import { MdTableOfContentsProvider, TocHeaderEntry, TocHtmlIdEntry } from '../tableOfContents.js';
-import { getReferenceLabelMatches, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { findLinkAtPosition, getReferenceLabelMatches, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { areRangesEqual, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { Disposable } from '../util/dispose.js';
@@ -95,23 +96,35 @@ export class MdReferencesProvider extends Disposable {
 	public async getReferencesAtPosition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
 		this.#logger.log(LogLevel.Debug, 'ReferencesProvider.getReferencesAtPosition', { document: document.uri, version: document.version });
 
+		const [docLinks] = await this.#linkCache.getForDocs([document]);
+		if (token.isCancellationRequested) {
+			return [];
+		}
+
+		const link = findLinkAtPosition(docLinks, position);
+		if (link) {
+			return this.#getReferencesToLink(document, docLinks, link, position, token);
+		}
+
 		const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
-		const header = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
-		if (header) {
-			if (header.kind === 'header') {
-				return this.#getReferencesToHeader(document, header, token);
-			} else if (header.kind === 'html-id') {
-				return this.#getReferencesToHtmlId(document, header, token);
-			} else {
-				return [];
-			}
-		} else {
-			return this.#getReferencesToLinkAtPosition(document, position, token);
+		const header = toc.lookupByPosition(position);
+		if (header?.kind === 'header') {
+			const links = await this.getLinksToHeaders(document, [header], token);
+			return token.isCancellationRequested ? [] : [{
+				kind: MdReferenceKind.Header,
+				isTriggerLocation: true,
+				isDefinition: true,
+				location: header.declarationLocation,
+				header,
+			}, ...links.get(header) ?? []];
+		} else if (header?.kind === 'html-id') {
+			return this.#getReferencesToHtmlId(document, header, token);
 		}
+		return [];
 	}
 
 	public async getReferencesToFileInWorkspace(resource: URI, token: lsp.CancellationToken): Promise<MdReference[]> {
@@ -125,28 +138,33 @@ export class MdReferencesProvider extends Disposable {
 		return Array.from(this.#findLinksToFile(resource, allLinksInWorkspace, undefined));
 	}
 
-	async #getReferencesToHeader(document: ITextDocument, header: TocHeaderEntry, token: lsp.CancellationToken): Promise<MdReference[]> {
+	public async getLinksToHeaders(document: ITextDocument, headers: readonly TocHeaderEntry[], token: lsp.CancellationToken): Promise<Map<TocHeaderEntry, MdLinkReference[]>> {
+		const references = new Map<TocHeaderEntry, MdLinkReference[]>();
 		const links = await this.#getAllLinksInWorkspace();
 		if (token.isCancellationRequested) {
-			return [];
+			return references;
 		}
 
-		const references: MdReference[] = [];
-
-		references.push({
-			kind: MdReferenceKind.Header,
-			isTriggerLocation: true,
-			isDefinition: true,
-			location: header.declarationLocation,
-			header,
-		});
-
+		// Batch updates to duplicate anchors, but respect custom slugifiers' equality rules.
+		const { slugifier } = this.#parser;
+		const bySlug = headers.length > 1 && slugifier === githubSlugifier
+			? new Map(headers.map(header => [header.slug.value, header]))
+			: undefined;
+		const uri = getDocUri(document);
 		for (const link of links) {
-			if (link.href.kind === HrefKind.Internal
-				&& looksLikePathToResource(this.#configuration, link.href.path, getDocUri(document))
-				&& this.#parser.slugifier.fromFragment(link.href.fragment).equals(header.slug)
-			) {
-				references.push({
+			if (link.href.kind !== HrefKind.Internal || !link.href.fragment || !looksLikePathToResource(this.#configuration, link.href.path, uri)) {
+				continue;
+			}
+
+			const slug = slugifier.fromFragment(link.href.fragment);
+			const header = bySlug ? bySlug.get(slug.value) : headers.find(entry => slug.equals(entry.slug));
+			if (header) {
+				let refs = references.get(header);
+				if (!refs) {
+					refs = [];
+					references.set(header, refs);
+				}
+				refs.push({
 					kind: MdReferenceKind.Link,
 					isTriggerLocation: false,
 					isDefinition: false,
@@ -193,33 +211,15 @@ export class MdReferencesProvider extends Disposable {
 		return references;
 	}
 
-	async #getReferencesToLinkAtPosition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
-		const docLinks = (await this.#linkCache.getForDocs([document]))[0];
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
-		for (const link of docLinks) {
-			if (link.kind === MdLinkKind.Definition) {
-				// We could be in either the ref name or the definition
-				if (rangeContains(link.ref.range, position)) {
-					return Array.from(this.#getReferencesToLinkReference(docLinks, link.ref.text, { resource: getDocUri(document), range: link.ref.range }));
-				} else if (rangeContains(link.source.hrefRange, position)) {
-					return this.#getReferencesToLink(docLinks, link, position, token);
-				}
-			} else {
-				if (rangeContains(link.source.hrefRange, position)) {
-					return this.#getReferencesToLink(docLinks, link, position, token);
-				}
-			}
-		}
-
-		return [];
-	}
-
-	async #getReferencesToLink(docLinks: Iterable<MdLink>, sourceLink: MdLink, triggerPosition: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
-		if (sourceLink.href.kind === HrefKind.Reference) {
-			return Array.from(this.#getReferencesToLinkReference(docLinks, sourceLink.href.ref, { resource: sourceLink.source.resource, range: sourceLink.source.hrefRange }));
+	async #getReferencesToLink(document: ITextDocument, docLinks: readonly MdLink[], sourceLink: MdLink, triggerPosition: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
+		if (sourceLink.href.kind === HrefKind.Reference || (sourceLink.kind === MdLinkKind.Definition && rangeContains(sourceLink.ref.range, triggerPosition))) {
+			return Array.from(getReferenceLabelMatches(docLinks, sourceLink), ({ link, range }) => ({
+				kind: MdReferenceKind.Link,
+				isTriggerLocation: link === sourceLink,
+				isDefinition: link.kind === MdLinkKind.Definition,
+				link,
+				location: { uri: document.uri, range },
+			}));
 		}
 
 		// Otherwise find all occurrences of the link in the workspace
@@ -327,17 +327,4 @@ export class MdReferencesProvider extends Disposable {
 		}
 	}
 
-	*#getReferencesToLinkReference(allLinks: Iterable<MdLink>, refToFind: string, from: { resource: URI; range: lsp.Range }): Iterable<MdReference> {
-		for (const { link, range } of getReferenceLabelMatches(allLinks, refToFind)) {
-			if (link.source.resource.fsPath === from.resource.fsPath) {
-				yield {
-					kind: MdReferenceKind.Link,
-					isTriggerLocation: areRangesEqual(from.range, range),
-					isDefinition: link.kind === MdLinkKind.Definition,
-					link,
-					location: { uri: from.resource.toString(), range },
-				};
-			}
-		}
-	}
 }

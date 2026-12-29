@@ -6,7 +6,7 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
-import { getReferenceLabelMatches, HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { findLinkAtPosition, getReferenceLabelMatches, HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { modifyRange, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { isSameResource, looksLikePathToResource } from '../util/path.js';
@@ -31,22 +31,38 @@ export class MdDocumentHighlightProvider {
 	}
 
 	public async getDocumentHighlights(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<lsp.DocumentHighlight[]> {
-		const toc = await this.#tocProvider.getForDocument(document);
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
 		const { links } = await this.#linkProvider.getLinks(document);
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
-		const header = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
-		if (header) {
-			return [...this.#getHighlightsForHeader(document, header, links, toc)];
+		const link = findLinkAtPosition(links, position);
+		if (link) {
+			if (link.href.kind === HrefKind.Reference || (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position))) {
+				return Array.from(getReferenceLabelMatches(links, link), ({ link, range }) => ({
+					range,
+					kind: link.kind === MdLinkKind.Definition ? lsp.DocumentHighlightKind.Write : lsp.DocumentHighlightKind.Read,
+				}));
+			}
+			if (link.href.kind === HrefKind.External) {
+				return [...this.#getHighlightsForExternalLink(link.href.uri, links)];
+			}
+			if (!link.source.hrefFragmentRange || !rangeContains(link.source.hrefFragmentRange, position)) {
+				return [...this.#getHighlightsForLinkPath(link.href.path, links)];
+			}
 		}
 
-		return [...this.#getHighlightsForLinkAtPosition(document, position, links, toc)];
+		const toc = await this.#tocProvider.getForDocument(document);
+		if (token.isCancellationRequested) {
+			return [];
+		}
+
+		if (link?.href.kind === HrefKind.Internal) {
+			return [...this.#getHighlightsForLinkFragment(document, link.href, links, toc)];
+		}
+
+		const header = toc.lookupByPosition(position);
+		return header ? [...this.#getHighlightsForHeader(document, header, links, toc)] : [];
 	}
 
 	*#getHighlightsForHeader(document: ITextDocument, header: TocEntry, links: readonly MdLink[], toc: TableOfContents): Iterable<lsp.DocumentHighlight> {
@@ -63,34 +79,6 @@ export class MdDocumentHighlightProvider {
 					range: modifyRange(link.source.hrefFragmentRange, link.source.hrefPathRange.end),
 					kind: lsp.DocumentHighlightKind.Read,
 				};
-			}
-		}
-	}
-
-	#getHighlightsForLinkAtPosition(document: ITextDocument, position: lsp.Position, links: readonly MdLink[], toc: TableOfContents): Iterable<lsp.DocumentHighlight> {
-		const link = links.find(link => rangeContains(link.source.hrefRange, position) || (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)));
-		if (!link) {
-			return [];
-		}
-
-		if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
-			// We are on the reference text inside the link definition
-			return this.#getHighlightsForReference(link.ref.text, links);
-		}
-
-		switch (link.href.kind) {
-			case HrefKind.Reference: {
-				return this.#getHighlightsForReference(link.href.ref, links);
-			}
-			case HrefKind.Internal: {
-				if (link.source.hrefFragmentRange && rangeContains(link.source.hrefFragmentRange, position)) {
-					return this.#getHighlightsForLinkFragment(document, link.href, links, toc);
-				}
-
-				return this.#getHighlightsForLinkPath(link.href.path, links);
-			}
-			case HrefKind.External: {
-				return this.#getHighlightsForExternalLink(link.href.uri, links);
 			}
 		}
 	}
@@ -142,15 +130,6 @@ export class MdDocumentHighlightProvider {
 					kind: lsp.DocumentHighlightKind.Read,
 				};
 			}
-		}
-	}
-
-	*#getHighlightsForReference(ref: string, links: readonly MdLink[]): Iterable<lsp.DocumentHighlight> {
-		for (const { link, range } of getReferenceLabelMatches(links, ref)) {
-			yield {
-				range,
-				kind: link.kind === MdLinkKind.Definition ? lsp.DocumentHighlightKind.Write : lsp.DocumentHighlightKind.Read,
-			};
 		}
 	}
 }

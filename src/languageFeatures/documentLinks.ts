@@ -10,7 +10,7 @@ import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser, Token } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
+import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, ReferenceHref } from '../types/documentLink.js';
 import { arePositionsEqual, comparePosition, isBefore, translatePosition } from '../types/position.js';
 import { rangeIntersects } from '../types/range.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
@@ -26,6 +26,7 @@ import { IWorkspace, tryAppendMarkdownFileExtension } from '../workspace.js';
 import { MdDocumentInfoCache, MdWorkspaceInfoCache } from '../workspaceCache.js';
 
 type LinkData = { path: URI, fragment: string; isAngleBracketLink: boolean };
+type GetHeadingReference = (line: number, ref: string) => ReferenceHref['heading'];
 
 function withLinkFragment(target: URI, fragment: string): URI {
 	// An existing fragment can identify the resource itself, for example a notebook cell.
@@ -277,15 +278,15 @@ export class MdLinkComputer {
 			return [];
 		}
 
-		const { definitions, noLinkRanges } = this.#getLinkDefinitions(document, tokens);
+		const { definitions, noLinkRanges, getHeadingReference } = this.#getLinkDefinitions(document, tokens);
 		const htmlLinks = Array.from(this.#getHtmlLinks(document, noLinkRanges));
 		const attributes = htmlLinks.map(link => link.source.hrefRange);
 		const markdownRanges = noLinkRanges.concatInline(attributes);
-		const inlineLinks = Array.from(this.#getInlineLinks(document, markdownRanges));
+		const inlineLinks = Array.from(this.#getInlineLinks(document, markdownRanges, getHeadingReference));
 		// HTML and autolinks may occur in the label, but not the destination or title.
 		const targets = noLinkRanges.concatInline(inlineLinks.map(link => link.source.targetRange));
 		const referenceRanges = markdownRanges.concatInline(inlineLinks.map(link => link.source.range));
-		const links = [...inlineLinks, ...this.#getReferenceLinks(document, referenceRanges)];
+		const links = [...inlineLinks, ...this.#getReferenceLinksInText(document, document.getText(), 0, referenceRanges, getHeadingReference)];
 		const autoLinks = Array.from(this.#getAutoLinks(document, targets.concatInline(attributes)));
 		const html = htmlLinks.filter(link => !targets.contains(link.source.hrefRange.start, 'html_block'));
 		// Definitions are in document order, but rendered links are grouped by kind.
@@ -307,7 +308,7 @@ export class MdLinkComputer {
 		return links.concat(autoLinks, html);
 	}
 
-	*#getInlineLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
+	*#getInlineLinks(document: ITextDocument, noLinkRanges: NoLinkRanges, getHeadingReference: GetHeadingReference): Iterable<MdLink> {
 		const text = document.getText();
 		for (const match of text.matchAll(linkPattern)) {
 			const linkTextIncludingBrackets = match[1];
@@ -326,7 +327,7 @@ export class MdLinkComputer {
 						}
 					}
 
-					yield* this.#getReferenceLinksInText(document, linkText, startOffset, noLinkRanges);
+					yield* this.#getReferenceLinksInText(document, linkText, startOffset, noLinkRanges, getHeadingReference);
 				}
 			}
 		}
@@ -369,12 +370,7 @@ export class MdLinkComputer {
 		}
 	}
 
-	#getReferenceLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
-		const text = document.getText();
-		return this.#getReferenceLinksInText(document, text, 0, noLinkRanges);
-	}
-
-	*#getReferenceLinksInText(document: ITextDocument, text: string, startingOffset: number, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
+	*#getReferenceLinksInText(document: ITextDocument, text: string, startingOffset: number, noLinkRanges: NoLinkRanges, getHeadingReference: GetHeadingReference): Iterable<MdLink> {
 		for (const match of text.matchAll(referenceLinkPattern)) {
 			if (!match.groups) {
 				continue;
@@ -397,7 +393,7 @@ export class MdLinkComputer {
 				if (!label) {
 					continue;
 				}
-				yield* this.#getReferenceLinksInText(document, label, linkStartOffset + 1, noLinkRanges);
+				yield* this.#getReferenceLinksInText(document, label, linkStartOffset + 1, noLinkRanges, getHeadingReference);
 			} else if (shorthand) {
 				const line = getLine(document, linkStart.line);
 				// Footnote definitions and list checkboxes are not reference links.
@@ -434,6 +430,8 @@ export class MdLinkComputer {
 				href: {
 					kind: HrefKind.Reference,
 					ref: reference,
+					form: shorthand ? 'shortcut' : explicitRef ? 'full' : 'collapsed',
+					heading: getHeadingReference(hrefRange.start.line, reference),
 				}
 			};
 		}
@@ -447,10 +445,16 @@ export class MdLinkComputer {
 		const excluded: lsp.Range[] = [];
 		const paragraphLabels: { text: string; range: lsp.Range }[] = [];
 		const blockStarts = new Set<number>();
+		const headingLines = new Set<number>();
 		const renderedBlocks: { start: number; end: number; type: string }[] = [];
 		for (const token of tokens) {
 			if (token.map) {
 				blockStarts.add(token.map[0]);
+				if (token.type === 'heading_open') {
+					for (let line = token.map[0]; line < token.map[1]; ++line) {
+						headingLines.add(line);
+					}
+				}
 				if (token.type === 'paragraph_open' || token.type === 'heading_open' || token.type === 'tr_open') {
 					renderedBlocks.push({ start: token.map[0], end: token.map[1], type: token.type });
 				}
@@ -537,10 +541,13 @@ export class MdLinkComputer {
 			});
 		}
 
+		let blockDefinitions: LinkDefinitionSet | undefined;
+		const getBlocks = () => blockDefinitions ??= new LinkDefinitionSet(definitions.filter(def => !def.isInParagraph));
+
 		// Keep loose and incomplete labels out of diagnostics, unless the label
 		// itself references a real definition. The rest of the paragraph is prose.
 		if (paragraphLabels.length) {
-			const blocks = new LinkDefinitionSet(definitions.filter(def => !def.isInParagraph));
+			const blocks = getBlocks();
 			for (const label of paragraphLabels) {
 				if (!blocks.lookup(label.text)) {
 					excluded.push(label.range);
@@ -548,7 +555,14 @@ export class MdLinkComputer {
 			}
 			definitions = definitions.filter(def => !def.isInParagraph || !blocks.lookup(def.ref.text));
 		}
-		return { definitions, noLinkRanges: codeRanges.concatInline(excluded) };
+
+		const getHeadingReference: GetHeadingReference = (line, ref) => {
+			if (!headingLines.has(line)) {
+				return undefined;
+			}
+			return getBlocks().lookup(ref) ? 'resolved' : 'unresolved';
+		};
+		return { definitions, noLinkRanges: codeRanges.concatInline(excluded), getHeadingReference };
 	}
 
 	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {

@@ -15,7 +15,7 @@ import { InMemoryWorkspace } from '../inMemoryWorkspace.js';
 import { nulLogger } from '../nulLogging.js';
 import { applyActionEdit, DisposableStore, joinLines, withStore, workspacePath } from '../util.js';
 
-async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position): Promise<lsp.CodeAction[]> {
+async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position, end = pos): Promise<lsp.CodeAction[]> {
 	const workspace = store.add(new InMemoryWorkspace([doc]));
 	const engine = createNewMarkdownEngine();
 	const config = getLsConfiguration({});
@@ -23,7 +23,7 @@ async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: ls
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkProvider = store.add(new MdLinkProvider(config, engine, workspace, tocProvider, nulLogger));
 	const provider = new MdExtractLinkDefinitionCodeActionProvider(linkProvider);
-	return provider.getActions(doc, lsp.Range.create(pos, pos), lsp.CodeActionContext.create([], undefined, undefined), noopToken);
+	return provider.getActions(doc, lsp.Range.create(pos, end), lsp.CodeActionContext.create([], undefined, undefined), noopToken);
 }
 
 function assertActiveActionCount(actions: readonly lsp.CodeAction[], expectedCount: number) {
@@ -311,6 +311,38 @@ suite('Extract link definition code action', () => {
 			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[text][def]', '', html, '', '[def]: <https://example.com>'));
 		}
 		assertActiveActionCount(await getActions(store, doc, { line: 2, character: 15 }), 0);
+	}));
+
+	test('Extract should not fall back to the enclosing link from an HTML attribute', withStore(async (store) => {
+		for (const image of ['<img src="cat.png">', `<img src='cat.png'>`, '<img src=cat.png>']) {
+			const text = `[${image}](page.md)`;
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const start = text.indexOf('cat.png');
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(start + 1)), 0);
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(start), doc.positionAt(start + 'cat.png'.length)), 0);
+
+			const expected = joinLines(`[${image}][def]`, '', '[def]: page.md');
+			const onTarget = await getActions(store, doc, doc.positionAt(text.indexOf('page.md')));
+			const onLink = await getActions(store, doc, doc.positionAt(0), doc.positionAt(text.length));
+			assert.strictEqual(applyActionEdit(doc, onTarget[0]), expected);
+			assert.strictEqual(applyActionEdit(doc, onLink[0]), expected);
+		}
+	}));
+
+	test('Extract should neither select nor rewrite Markdown syntax in HTML attributes', withStore(async (store) => {
+		const html = 'text <img src=[x](cat.png)> <img src="[x](cat.png)">';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(html, '[outside](cat.png)'));
+		assertActiveActionCount(await getActions(store, doc, doc.positionAt(html.indexOf('cat.png'))), 0);
+		const actions = await getActions(store, doc, { line: 1, character: 2 });
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(html, '[outside][def]', '', '[def]: cat.png'));
+	}));
+
+	test('Extract should treat HTML inside a Markdown title as text', withStore(async (store) => {
+		const target = `page.md '<img src="cat.png">'`;
+		const text = `[link](${target})`;
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		const actions = await getActions(store, doc, doc.positionAt(text.indexOf('cat.png')));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[link][def]', '', `[def]: ${target}`));
 	}));
 
 	test('Extract should extract entire autolink', withStore(async (store) => {

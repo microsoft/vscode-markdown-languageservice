@@ -44,7 +44,7 @@ export function getHtmlAttributeValueRange(document: ITextDocument, node: HTMLEl
 	return undefined;
 }
 
-export function* getHtmlLinkAttributes(node: HTMLElement) {
+export function* getHtmlLinkAttributes(node: HTMLElement, unquoted: { start: number; end: number }[]) {
 	const names = htmlTagPathAttrs.get(node.tagName);
 	if (!names) {
 		return;
@@ -59,6 +59,8 @@ export function* getHtmlLinkAttributes(node: HTMLElement) {
 		seen.add(key);
 		if (quoted) {
 			yield { start, raw, href: raw.includes('&') ? node.attributes[name] : raw };
+		} else {
+			unquoted.push({ start, end: start + raw.length });
 		}
 	}
 }

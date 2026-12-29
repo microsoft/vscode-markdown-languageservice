@@ -18,7 +18,7 @@ import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
 import { findHtmlFragmentSeparator, getHtmlLinkAttributes } from '../util/html.js';
 import { hasExternalScheme, resolveInternalDocumentLink } from '../util/mdLinks.js';
-import { NoLinkRanges } from '../util/noLinkRanges.js';
+import { containsInSortedRanges, NoLinkRanges } from '../util/noLinkRanges.js';
 import { parseLocationInfoFromFragment } from '../util/path.js';
 import { r } from '../util/string.js';
 import { URI } from '../util/vscodeUri.js';
@@ -272,13 +272,17 @@ export class MdLinkComputer {
 	}
 
 	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken): Promise<MdLink[]> {
+		return (await this.computeLinks(document, token)).links;
+	}
+
+	public async computeLinks(document: ITextDocument, token: lsp.CancellationToken) {
 		const tokens = await this.#tokenizer.tokenize(document);
 		if (token.isCancellationRequested) {
-			return [];
+			return { links: [], markdownLinks: [], htmlAttributeRanges: [] };
 		}
 
 		const { definitions, noLinkRanges } = this.#getLinkDefinitions(document, tokens);
-		const htmlLinks = Array.from(this.#getHtmlLinks(document, noLinkRanges));
+		const { links: htmlLinks, unquoted } = this.#getHtmlLinks(document, noLinkRanges);
 		const attributes = htmlLinks.map(link => link.source.hrefRange);
 		const markdownRanges = noLinkRanges.concatInline(attributes);
 		const inlineLinks = Array.from(this.#getInlineLinks(document, markdownRanges));
@@ -304,7 +308,27 @@ export class MdLinkComputer {
 			}
 			links.push(def);
 		}
-		return links.concat(autoLinks, html);
+		const markdownLinks = autoLinks.length ? links.concat(autoLinks) : links;
+		const htmlAttributeRanges = html.length === htmlLinks.length ? attributes : html.map(link => link.source.hrefRange);
+		// Unquoted attributes are not document links, but extraction must still leave their values alone.
+		let extractableLinks = markdownLinks;
+		if (unquoted.length && markdownLinks.length) {
+			for (const { start, end } of unquoted) {
+				const position = document.positionAt(start);
+				if (!targets.contains(position, 'html_block')) {
+					htmlAttributeRanges.push({ start: position, end: document.positionAt(end) });
+				}
+			}
+			if (html.length) {
+				htmlAttributeRanges.sort((a, b) => comparePosition(a.start, b.start));
+			}
+			extractableLinks = markdownLinks.filter(link => !containsInSortedRanges(htmlAttributeRanges, link.source.hrefRange.start));
+		}
+		return {
+			links: html.length ? markdownLinks.concat(html) : markdownLinks,
+			markdownLinks: extractableLinks,
+			htmlAttributeRanges,
+		};
 	}
 
 	*#getInlineLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
@@ -551,22 +575,26 @@ export class MdLinkComputer {
 		return { definitions, noLinkRanges: codeRanges.concatInline(excluded) };
 	}
 
-	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
+	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges) {
+		const links: MdLink[] = [];
+		const unquoted: { start: number; end: number }[] = [];
 		const text = document.getText();
 		if (!/<[a-z][\w-]*\s/i.test(text)) {
-			return [];
+			return { links, unquoted };
 		}
 
+		let tree: HTMLElement;
 		try {
-			const tree = parse(text);
-			return this.#getHtmlLinksFromNode(document, tree, noLinkRanges);
+			tree = parse(text);
 		} catch {
-			return [];
+			return { links, unquoted };
 		}
+		this.#collectHtmlLinks(document, tree, noLinkRanges, links, unquoted);
+		return { links, unquoted };
 	}
 
-	*#getHtmlLinksFromNode(document: ITextDocument, node: HTMLElement, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
-		for (const { start, raw, href } of getHtmlLinkAttributes(node)) {
+	#collectHtmlLinks(document: ITextDocument, node: HTMLElement, noLinkRanges: NoLinkRanges, links: MdLink[], unquoted: { start: number; end: number }[]): void {
+		for (const { start, raw, href } of getHtmlLinkAttributes(node, unquoted)) {
 			const linkStart = document.positionAt(start);
 			if (noLinkRanges.contains(linkStart, 'html_block')) {
 				continue;
@@ -579,7 +607,7 @@ export class MdLinkComputer {
 			}
 
 			const hrefRange = { start: linkStart, end: document.positionAt(start + raw.length) };
-			yield {
+			links.push({
 				kind: MdLinkKind.Link,
 				href: linkTarget,
 				source: {
@@ -592,12 +620,12 @@ export class MdLinkComputer {
 					...getLinkSourceFragmentInfo(document, href, hrefRange, raw),
 					titleRange: undefined,
 				}
-			};
+			});
 		}
 
 		for (const child of node.childNodes) {
 			if (child instanceof HTMLElement) {
-				yield* this.#getHtmlLinksFromNode(document, child, noLinkRanges);
+				this.#collectHtmlLinks(document, child, noLinkRanges, links, unquoted);
 			}
 		}
 	}
@@ -605,6 +633,8 @@ export class MdLinkComputer {
 
 export interface MdDocumentLinksInfo {
 	readonly links: readonly MdLink[];
+	readonly markdownLinks: readonly MdLink[];
+	readonly htmlAttributeRanges: readonly lsp.Range[];
 	readonly definitions: LinkDefinitionSet;
 }
 
@@ -646,10 +676,10 @@ export class MdLinkProvider extends Disposable {
 	public async getLinksWithoutCaching(doc: ITextDocument, token: lsp.CancellationToken): Promise<MdDocumentLinksInfo> {
 		this.#logger.log(LogLevel.Debug, 'LinkProvider.compute', { document: doc.uri, version: doc.version });
 
-		const links = await this.#linkComputer.getAllLinks(doc, token);
+		const info = await this.#linkComputer.computeLinks(doc, token);
 		return {
-			links,
-			definitions: new LinkDefinitionSet(links),
+			...info,
+			definitions: new LinkDefinitionSet(info.links),
 		};
 	}
 

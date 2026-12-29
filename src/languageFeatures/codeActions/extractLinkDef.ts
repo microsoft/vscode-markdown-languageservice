@@ -6,10 +6,10 @@
 import * as l10n from '@vscode/l10n';
 import * as lsp from 'vscode-languageserver-protocol';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
-import { comparePosition, translatePosition } from '../../types/position.js';
-import { rangeIntersects } from '../../types/range.js';
+import { comparePosition, isBefore, translatePosition } from '../../types/position.js';
 import { getDocUri, getLine, ITextDocument } from '../../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
+import { containsInSortedRanges } from '../../util/noLinkRanges.js';
 import { isSameResource } from '../../util/path.js';
 import { MdDocumentLinksInfo, MdLinkProvider } from '../documentLinks.js';
 import { getExistingDefinitionBlock } from '../organizeLinkDefs.js';
@@ -53,7 +53,13 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 			return [];
 		}
 
-		const linksInRange = linkInfo.links.filter(link => link.kind !== MdLinkKind.Definition && !link.source.htmlAttribute && rangeIntersects(range, link.source.range));
+		if (containsInSortedRanges(linkInfo.htmlAttributeRanges, range.start, range.end)) {
+			return [MdExtractLinkDefinitionCodeActionProvider.notOnLinkAction];
+		}
+
+		const linksInRange = linkInfo.markdownLinks.filter(link => link.kind !== MdLinkKind.Definition
+			&& !isBefore(link.source.range.end, range.start)
+			&& !isBefore(range.end, link.source.range.start));
 		if (!linksInRange.length) {
 			return [MdExtractLinkDefinitionCodeActionProvider.notOnLinkAction];
 		}
@@ -85,7 +91,7 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		const placeholder = this.#getPlaceholder(linkInfo.definitions);
 
 		// Rewrite all inline occurrences of the link
-		for (const link of linkInfo.links) {
+		for (const link of linkInfo.markdownLinks) {
 			if (canExtract(link) && this.#matchesHref(targetLink.href, link)) {
 				const targetRange = link.kind === MdLinkKind.AutoLink ? link.source.range : link.source.targetRange;
 				builder.replace(resource, targetRange, `[${placeholder}]`);
@@ -93,7 +99,7 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		}
 
 		const definitionText = getLinkTargetText(doc, targetLink).trim();
-		const definitions = linkInfo.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[];
+		const definitions = linkInfo.markdownLinks.filter(link => link.kind === MdLinkKind.Definition);
 		const defEdit = createAddDefinitionEdit(doc, definitions, [`[${placeholder}]: ${definitionText}`]);
 		builder.insert(resource, defEdit.range.start, defEdit.newText);
 
@@ -146,7 +152,7 @@ export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions:
 }
 
 function canExtract(link: MdLink): link is MdInlineLink<InternalHref | ExternalHref> | MdAutoLink {
-	return link.kind !== MdLinkKind.Definition && !link.source.htmlAttribute && link.href.kind !== HrefKind.Reference;
+	return link.kind !== MdLinkKind.Definition && link.href.kind !== HrefKind.Reference;
 }
 
 function getLinkTargetText(doc: ITextDocument, link: MdInlineLink | MdAutoLink) {

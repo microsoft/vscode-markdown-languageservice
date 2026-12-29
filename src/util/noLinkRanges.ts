@@ -29,8 +29,7 @@ function mergeRanges(ranges: lsp.Range[]): lsp.Range[] {
 	return result;
 }
 
-/** The ranges must be sorted and non-overlapping. */
-export function containsInSortedRanges(ranges: readonly lsp.Range[], position: lsp.Position, end?: lsp.Position): boolean {
+function contains(ranges: readonly lsp.Range[], position: lsp.Position): boolean {
 	let low = 0;
 	let high = ranges.length;
 	while (low < high) {
@@ -41,7 +40,7 @@ export function containsInSortedRanges(ranges: readonly lsp.Range[], position: l
 			high = mid;
 		}
 	}
-	return low < ranges.length && !isBefore(position, ranges[low].start) && (!end || !isBefore(ranges[low].end, end));
+	return low < ranges.length && !isBefore(position, ranges[low].start);
 }
 
 export class NoLinkRanges {
@@ -73,7 +72,7 @@ export class NoLinkRanges {
 	}
 
 	contains(position: lsp.Position, excludeType?: 'html_block'): boolean {
-		return containsInSortedRanges(this.#ranges, position) || (!excludeType && containsInSortedRanges(this.#htmlBlocks, position));
+		return contains(this.#ranges, position) || (!excludeType && contains(this.#htmlBlocks, position));
 	}
 
 	concatInline(inlineRanges: readonly lsp.Range[]): NoLinkRanges {

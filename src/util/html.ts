@@ -44,7 +44,7 @@ export function getHtmlAttributeValueRange(document: ITextDocument, node: HTMLEl
 	return undefined;
 }
 
-export function* getHtmlLinkAttributes(node: HTMLElement, unquoted: { start: number; end: number }[]) {
+export function* getHtmlLinkAttributes(node: HTMLElement) {
 	const names = htmlTagPathAttrs.get(node.tagName);
 	if (!names) {
 		return;
@@ -57,11 +57,9 @@ export function* getHtmlLinkAttributes(node: HTMLElement, unquoted: { start: num
 			continue;
 		}
 		seen.add(key);
-		if (quoted) {
-			yield { start, raw, href: raw.includes('&') ? node.attributes[name] : raw };
-		} else {
-			unquoted.push({ start, end: start + raw.length });
-		}
+		// Only quoted values are navigable, but both forms can contain Markdown syntax.
+		const href = !quoted ? undefined : raw.includes('&') ? node.attributes[name] : raw;
+		yield { start, raw, href };
 	}
 }
 

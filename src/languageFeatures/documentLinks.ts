@@ -18,7 +18,7 @@ import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
 import { findHtmlFragmentSeparator, getHtmlLinkAttributes } from '../util/html.js';
 import { hasExternalScheme, resolveInternalDocumentLink } from '../util/mdLinks.js';
-import { containsInSortedRanges, NoLinkRanges } from '../util/noLinkRanges.js';
+import { NoLinkRanges } from '../util/noLinkRanges.js';
 import { parseLocationInfoFromFragment } from '../util/path.js';
 import { r } from '../util/string.js';
 import { URI } from '../util/vscodeUri.js';
@@ -271,18 +271,15 @@ export class MdLinkComputer {
 		this.#workspace = workspace;
 	}
 
-	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken): Promise<MdLink[]> {
-		return (await this.computeLinks(document, token)).links;
-	}
-
-	public async computeLinks(document: ITextDocument, token: lsp.CancellationToken) {
+	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken, nestedAttributes?: number[]): Promise<MdLink[]> {
 		const tokens = await this.#tokenizer.tokenize(document);
 		if (token.isCancellationRequested) {
-			return { links: [], markdownLinks: [], htmlAttributeRanges: [] };
+			return [];
 		}
 
 		const { definitions, noLinkRanges } = this.#getLinkDefinitions(document, tokens);
-		const { links: htmlLinks, unquoted } = this.#getHtmlLinks(document, noLinkRanges);
+		const offsets: number[] = [];
+		const htmlLinks = this.#getHtmlLinks(document, noLinkRanges, nestedAttributes && offsets);
 		const attributes = htmlLinks.map(link => link.source.hrefRange);
 		const markdownRanges = noLinkRanges.concatInline(attributes);
 		const inlineLinks = Array.from(this.#getInlineLinks(document, markdownRanges));
@@ -291,6 +288,17 @@ export class MdLinkComputer {
 		const referenceRanges = markdownRanges.concatInline(inlineLinks.map(link => link.source.range));
 		const links = [...inlineLinks, ...this.#getReferenceLinks(document, referenceRanges)];
 		const autoLinks = Array.from(this.#getAutoLinks(document, targets.concatInline(attributes)));
+		if (nestedAttributes && offsets.length) {
+			const overlapsInline = linkOverlapChecker(document, inlineLinks);
+			const overlapsAuto = linkOverlapChecker(document, autoLinks);
+			for (let i = 0; i < offsets.length; i += 2) {
+				const start = offsets[i];
+				const end = offsets[i + 1];
+				if ((overlapsInline(start, end) || overlapsAuto(start, end)) && !targets.contains(document.positionAt(start), 'html_block')) {
+					nestedAttributes.push(start, end);
+				}
+			}
+		}
 		const html = htmlLinks.filter(link => !targets.contains(link.source.hrefRange.start, 'html_block'));
 		// Definitions are in document order, but rendered links are grouped by kind.
 		const renderedRanges = definitions.some(def => def.isInParagraph)
@@ -308,27 +316,7 @@ export class MdLinkComputer {
 			}
 			links.push(def);
 		}
-		const markdownLinks = autoLinks.length ? links.concat(autoLinks) : links;
-		const htmlAttributeRanges = html.length === htmlLinks.length ? attributes : html.map(link => link.source.hrefRange);
-		// Unquoted attributes are not document links, but extraction must still leave their values alone.
-		let extractableLinks = markdownLinks;
-		if (unquoted.length && markdownLinks.length) {
-			for (const { start, end } of unquoted) {
-				const position = document.positionAt(start);
-				if (!targets.contains(position, 'html_block')) {
-					htmlAttributeRanges.push({ start: position, end: document.positionAt(end) });
-				}
-			}
-			if (html.length) {
-				htmlAttributeRanges.sort((a, b) => comparePosition(a.start, b.start));
-			}
-			extractableLinks = markdownLinks.filter(link => !containsInSortedRanges(htmlAttributeRanges, link.source.hrefRange.start));
-		}
-		return {
-			links: html.length ? markdownLinks.concat(html) : markdownLinks,
-			markdownLinks: extractableLinks,
-			htmlAttributeRanges,
-		};
+		return links.concat(autoLinks, html);
 	}
 
 	*#getInlineLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
@@ -575,66 +563,95 @@ export class MdLinkComputer {
 		return { definitions, noLinkRanges: codeRanges.concatInline(excluded) };
 	}
 
-	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges) {
-		const links: MdLink[] = [];
-		const unquoted: { start: number; end: number }[] = [];
+	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges, offsets?: number[]): MdLink[] {
 		const text = document.getText();
 		if (!/<[a-z][\w-]*\s/i.test(text)) {
-			return { links, unquoted };
+			return [];
 		}
 
 		let tree: HTMLElement;
 		try {
 			tree = parse(text);
 		} catch {
-			return { links, unquoted };
+			return [];
 		}
-		this.#collectHtmlLinks(document, tree, noLinkRanges, links, unquoted);
-		return { links, unquoted };
-	}
-
-	#collectHtmlLinks(document: ITextDocument, node: HTMLElement, noLinkRanges: NoLinkRanges, links: MdLink[], unquoted: { start: number; end: number }[]): void {
-		for (const { start, raw, href } of getHtmlLinkAttributes(node, unquoted)) {
-			const linkStart = document.positionAt(start);
-			if (noLinkRanges.contains(linkStart, 'html_block')) {
-				continue;
-			}
-
-			const docUri = getDocUri(document);
-			const linkTarget = createHref(docUri, href, this.#workspace);
-			if (!linkTarget) {
-				continue;
-			}
-
-			const hrefRange = { start: linkStart, end: document.positionAt(start + raw.length) };
-			links.push({
-				kind: MdLinkKind.Link,
-				href: linkTarget,
-				source: {
-					isAngleBracketLink: false,
-					hrefText: href,
-					resource: docUri,
-					targetRange: hrefRange,
-					hrefRange,
-					range: hrefRange,
-					...getLinkSourceFragmentInfo(document, href, hrefRange, raw),
-					titleRange: undefined,
+		const links: MdLink[] = [];
+		const docUri = getDocUri(document);
+		const visit = (node: HTMLElement) => {
+			for (const { start, raw, href } of getHtmlLinkAttributes(node)) {
+				// Attribute syntax matters for extraction even if the URL cannot resolve.
+				if (offsets && !isEscaped(text, node.range[0])) {
+					offsets.push(start, start + raw.length);
 				}
-			});
-		}
+				if (href === undefined) {
+					continue;
+				}
 
-		for (const child of node.childNodes) {
-			if (child instanceof HTMLElement) {
-				this.#collectHtmlLinks(document, child, noLinkRanges, links, unquoted);
+				const linkStart = document.positionAt(start);
+				if (noLinkRanges.contains(linkStart, 'html_block')) {
+					continue;
+				}
+				const linkTarget = createHref(docUri, href, this.#workspace);
+				if (!linkTarget) {
+					continue;
+				}
+
+				const hrefRange = { start: linkStart, end: document.positionAt(start + raw.length) };
+				links.push({
+					kind: MdLinkKind.Link,
+					href: linkTarget,
+					source: {
+						isAngleBracketLink: false,
+						hrefText: href,
+						resource: docUri,
+						targetRange: hrefRange,
+						hrefRange,
+						range: hrefRange,
+						...getLinkSourceFragmentInfo(document, href, hrefRange, raw),
+						titleRange: undefined,
+					}
+				});
 			}
-		}
+
+			for (const child of node.childNodes) {
+				if (child instanceof HTMLElement) {
+					visit(child);
+				}
+			}
+		};
+		visit(tree);
+		return links;
 	}
+}
+
+function isEscaped(text: string, offset: number): boolean {
+	let start = offset;
+	while (start > 0 && text[start - 1] === '\\') {
+		--start;
+	}
+	return (offset - start) % 2 !== 0;
+}
+
+// Links and attributes are visited in source order. Skip unrelated attributes
+// without allocating positions or keeping them in the document cache.
+function linkOverlapChecker(document: ITextDocument, links: readonly MdLink[]) {
+	let i = 0;
+	let start = -1;
+	let end = -1;
+	return (from: number, to: number) => {
+		while (end <= from && i < links.length) {
+			const range = links[i++].source.range;
+			start = document.offsetAt(range.start);
+			end = document.offsetAt(range.end);
+		}
+		return from < end && start < to;
+	};
 }
 
 export interface MdDocumentLinksInfo {
 	readonly links: readonly MdLink[];
-	readonly markdownLinks: readonly MdLink[];
-	readonly htmlAttributeRanges: readonly lsp.Range[];
+	/** Start/end offset pairs in source order, only for HTML values overlapping Markdown links. */
+	readonly nestedAttributes: readonly number[];
 	readonly definitions: LinkDefinitionSet;
 }
 
@@ -676,10 +693,12 @@ export class MdLinkProvider extends Disposable {
 	public async getLinksWithoutCaching(doc: ITextDocument, token: lsp.CancellationToken): Promise<MdDocumentLinksInfo> {
 		this.#logger.log(LogLevel.Debug, 'LinkProvider.compute', { document: doc.uri, version: doc.version });
 
-		const info = await this.#linkComputer.computeLinks(doc, token);
+		const nestedAttributes: number[] = [];
+		const links = await this.#linkComputer.getAllLinks(doc, token, nestedAttributes);
 		return {
-			...info,
-			definitions: new LinkDefinitionSet(info.links),
+			links,
+			nestedAttributes,
+			definitions: new LinkDefinitionSet(links),
 		};
 	}
 

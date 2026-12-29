@@ -5,6 +5,7 @@
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../../config.js';
+import { createLanguageService } from '../../index.js';
 import { MdExtractLinkDefinitionCodeActionProvider } from '../../languageFeatures/codeActions/extractLinkDef.js';
 import { MdLinkProvider } from '../../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../../tableOfContents.js';
@@ -329,12 +330,42 @@ suite('Extract link definition code action', () => {
 		}
 	}));
 
+	test('Extract should protect unresolved HTML attributes without workspace folders', withStore(async (store) => {
+		const text = '[<img src="/cat.png">](page.md)';
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const links = await service.getDocumentLinks(doc, noopToken);
+		assert.deepStrictEqual(links.map(link => doc.getText(link.range)), ['page.md']);
+
+		const pos = doc.positionAt(text.indexOf('cat.png'));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(pos, pos), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		assertActiveActionCount(actions, 0);
+	}));
+
+	test('Extract should distinguish escaped HTML from a tag after a literal backslash', withStore(async (store) => {
+		const escaped = String.raw`text \<img src=[x](cat.png)>`;
+		const html = String.raw`text \\<img src=[x](cat.png)>`;
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(escaped, html, '[outside](cat.png)'));
+		const expected = joinLines(String.raw`text \<img src=[x][def]>`, html, '[outside][def]', '', '[def]: cat.png');
+		const onLink = await getActions(store, doc, doc.positionAt(escaped.indexOf('cat.png')));
+		assertActiveActionCount(onLink, 1);
+		assert.strictEqual(applyActionEdit(doc, onLink[0]), expected);
+		assertActiveActionCount(await getActions(store, doc, { line: 1, character: html.indexOf('cat.png') }), 0);
+		const outside = await getActions(store, doc, { line: 2, character: 2 });
+		assert.strictEqual(applyActionEdit(doc, outside[0]), expected);
+	}));
+
 	test('Extract should neither select nor rewrite Markdown syntax in HTML attributes', withStore(async (store) => {
-		const html = 'text <img src=[x](cat.png)> <img src="[x](cat.png)">';
-		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(html, '[outside](cat.png)'));
-		assertActiveActionCount(await getActions(store, doc, doc.positionAt(html.indexOf('cat.png'))), 0);
-		const actions = await getActions(store, doc, { line: 1, character: 2 });
-		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(html, '[outside][def]', '', '[def]: cat.png'));
+		for (const [html, href] of [
+			['text <img src=other.png> <img src=[x](cat.png)> <img src="[x](cat.png)">', 'cat.png'],
+			['text <a href=<https://example.com>>link</a>', 'https://example.com'],
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(html, `[outside](${href})`));
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(html.indexOf(href))), 0);
+			const actions = await getActions(store, doc, { line: 1, character: 2 });
+			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(html, '[outside][def]', '', `[def]: ${href}`));
+		}
 	}));
 
 	test('Extract should treat HTML inside a Markdown title as text', withStore(async (store) => {

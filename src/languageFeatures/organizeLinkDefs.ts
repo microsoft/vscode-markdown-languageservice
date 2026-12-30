@@ -19,7 +19,7 @@ export class MdOrganizeLinkDefinitionProvider {
 	}
 
 	async getOrganizeLinkDefinitionEdits(doc: ITextDocument, options: { readonly removeUnused?: boolean }, token: lsp.CancellationToken): Promise<lsp.TextEdit[]> {
-		const { links, definitions: byLabel } = await this.#linkProvider.getLinks(doc);
+		const { allLinks, definitions: byLabel } = await this.#linkProvider.getLinks(doc);
 		if (token.isCancellationRequested) {
 			return [];
 		}
@@ -27,12 +27,12 @@ export class MdOrganizeLinkDefinitionProvider {
 		let definitions: MdLinkDefinition[] = [];
 		const fixed = new Set<MdLinkDefinition>();
 		const used = options.removeUnused ? new Set<MdLinkDefinition>() : undefined;
-		for (const link of links) {
+		for (const link of allLinks) {
 			if (link.kind === MdLinkKind.Definition) {
 				// Keep the entire group in place: moving just the first definition
 				// past a quoted duplicate would change which destination wins.
 				const { start, end } = link.source.range;
-				if (link.container || (link.isInParagraph && (options.removeUnused || start.line !== end.line))) {
+				if (link.href.kind === HrefKind.Unresolved || link.container || (link.isInParagraph && (options.removeUnused || start.line !== end.line))) {
 					fixed.add(byLabel.lookup(link.ref.text)!);
 					continue;
 				}

@@ -16,7 +16,7 @@ import { workspaceRoot } from './util.js';
 
 export class InMemoryWorkspace extends Disposable implements IWorkspaceWithWatching {
 
-	readonly #documents = new ResourceMap<ITextDocument>(uri => uri.fsPath);
+	readonly #documents = new ResourceMap<ITextDocument>(uri => uri.scheme === 'file' ? uri.fsPath : uri.toString());
 	readonly #additionalFiles = new ResourceMap<void>();
 
 	readonly #watchers = new Set<{
@@ -161,5 +161,14 @@ export class InMemoryWorkspace extends Disposable implements IWorkspaceWithWatch
 	public deleteDocument(resource: URI) {
 		this.#documents.delete(resource);
 		this.#onDidDeleteMarkdownDocumentEmitter.fire(resource);
+	}
+}
+
+export class InMemoryNotebookWorkspace extends InMemoryWorkspace {
+	public getContainingDocument(resource: URI) {
+		if (this.hasMarkdownDocument(resource)) {
+			return { uri: URI.file(resource.path), children: this.values().map(doc => ({ uri: getDocUri(doc) })) };
+		}
+		return undefined;
 	}
 }

@@ -12,9 +12,10 @@ import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { comparePosition } from '../types/position.js';
 import { noopToken } from '../util/cancellation.js';
+import { URI } from '../util/vscodeUri.js';
 import { IWorkspace } from '../workspace.js';
 import { createNewMarkdownEngine } from './engine.js';
-import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { InMemoryNotebookWorkspace, InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { assertRangeEqual, defaultDiagnosticsOptions, DisposableStore, joinLines, withStore, workspacePath, workspaceRoot } from './util.js';
 
@@ -48,6 +49,19 @@ function orderDiagnosticsByRange(diagnostics: Iterable<lsp.Diagnostic>): readonl
 
 
 suite('Diagnostic Computer', () => {
+	test('Should report an undefined image reference in a linked heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '# Project [![Build][img]](/read.md)');
+		const workspace = store.add(new InMemoryWorkspace([doc, workspacePath('read.md')]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), [lsp.Range.create(0, 20, 0, 23)]);
+	}));
+
+	test('A definition in prose should only satisfy a body reference, not an unresolved heading image', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'# Project [![Build][img]](read.md)', '', 'See [build][img]', '[img]: build.svg',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc, workspacePath('read.md'), workspacePath('build.svg')]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), [lsp.Range.create(0, 20, 0, 23)]);
+	}));
 
 	test('Should not return any diagnostics for empty document', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
@@ -819,6 +833,23 @@ suite('Diagnostic Manager', () => {
 });
 
 suite('Diagnostic Computer — HTML id anchors', () => {
+
+	test('Should skip sibling cells without local fragments to validate', withStore(async (store) => {
+		const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+		const sibling = new InMemoryDocument(uri.with({ fragment: 'one' }), '# Target');
+		const doc = new InMemoryDocument(uri.with({ fragment: 'two' }), '[top](#) [line](#L3) [web](https://example.com)');
+		const workspace = store.add(new InMemoryNotebookWorkspace([doc, sibling]));
+		workspace.getContainingDocument = () => assert.fail('Unexpected notebook lookup');
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
+	}));
+
+	test('Should validate fragment links against headings and HTML ids in sibling cells', withStore(async (store) => {
+		const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+		const first = new InMemoryDocument(uri.with({ fragment: 'one' }), joinLines('# Target', '', '<span id="anchor"></span>'));
+		const second = new InMemoryDocument(uri.with({ fragment: 'two' }), joinLines('[go](#target)', '[go](#anchor)', '[go](#missing)'));
+		const workspace = store.add(new InMemoryNotebookWorkspace([first, second]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, second, workspace), [lsp.Range.create(2, 5, 2, 13)]);
+	}));
 
 	test('Should not generate diagnostic for link to HTML id in own file', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(

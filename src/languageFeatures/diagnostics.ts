@@ -8,8 +8,8 @@ import picomatch from 'picomatch';
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
-import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { HrefKind, InternalHref, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink.js';
+import { MdTableOfContentsProvider, TableOfContents } from '../tableOfContents.js';
+import { HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink.js';
 import { modifyRange } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { Disposable, IDisposable } from '../util/dispose.js';
@@ -185,7 +185,7 @@ export class DiagnosticComputer {
 	}> {
 		this.#logger.log(LogLevel.Debug, 'DiagnosticComputer.compute', { document: doc.uri, version: doc.version });
 
-		const { links, hasDefinition } = await this.#linkProvider.getLinks(doc);
+		const { links, definitions } = await this.#linkProvider.getLinks(doc);
 		const statCache = new ResourceMap<{ readonly exists: boolean }>();
 		if (token.isCancellationRequested) {
 			return { links, diagnostics: [], statCache };
@@ -202,7 +202,7 @@ export class DiagnosticComputer {
 		const diagnostics = (await Promise.all([
 			this.#validateFileLinks(options, links, statCache, ignorePath, token),
 			this.#validateFragmentLinks(doc, options, links, ignorePath, token),
-			Array.from(this.#validateReferenceLinks(options, links, hasDefinition, ignoreLabel)),
+			Array.from(this.#validateReferenceLinks(options, links, definitions, ignoreLabel)),
 			Array.from(this.#validateUnusedLinkDefinitions(options, links)),
 			Array.from(this.#validateDuplicateLinkDefinitions(options, links)),
 		])).flat();
@@ -222,42 +222,35 @@ export class DiagnosticComputer {
 			return [];
 		}
 
-		const toc = await this.#tocProvider.getForDocument(doc, { includeHtmlIds: true });
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
+		let toc: TableOfContents | undefined;
 		const diagnostics: lsp.Diagnostic[] = [];
 		for (const link of links) {
-			if (link.href.kind === HrefKind.Internal
-				&& link.source.hrefText.startsWith('#')
-				&& isSameResource(link.href.path, getDocUri(doc))
-				&& link.href.fragment
-				&& !toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.href.fragment })
+			if (link.href.kind !== HrefKind.Internal || !link.href.fragment
+				|| !link.source.hrefText.startsWith('#') || !isSameResource(link.href.path, getDocUri(doc))
+				|| parseLocationInfoFromFragment(link.href.fragment) || ignorePath(link.source.hrefText)
 			) {
-				// Don't validate line number links
-				if (parseLocationInfoFromFragment(link.href.fragment)) {
-					continue;
-				}
+				continue;
+			}
 
-				if (!ignorePath(link.source.hrefText)) {
-					diagnostics.push({
-						code: DiagnosticCode.link_noSuchHeaderInOwnFile,
-						message: l10n.t('No header found: \'{0}\'', link.href.fragment),
-						range: link.source.hrefRange,
-						severity,
-						data: {
-							hrefText: link.source.hrefText
-						}
-					});
-				}
+			toc ??= await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: true });
+			if (token.isCancellationRequested) {
+				return [];
+			}
+			if (!toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.href.fragment })) {
+				diagnostics.push({
+					code: DiagnosticCode.link_noSuchHeaderInOwnFile,
+					message: l10n.t('No header found: \'{0}\'', link.href.fragment),
+					range: link.source.hrefRange,
+					severity,
+					data: { hrefText: link.source.hrefText }
+				});
 			}
 		}
 
 		return diagnostics;
 	}
 
-	*#validateReferenceLinks(options: DiagnosticOptions, links: readonly MdLink[], hasDefinition: (ref: string) => boolean, ignoreLabel: (label: string) => boolean): Iterable<lsp.Diagnostic> {
+	*#validateReferenceLinks(options: DiagnosticOptions, links: readonly MdLink[], definitions: LinkDefinitionSet, ignoreLabel: (label: string) => boolean): Iterable<lsp.Diagnostic> {
 		const severity = toSeverity(options.validateReferences);
 		if (typeof severity === 'undefined') {
 			return [];
@@ -265,7 +258,7 @@ export class DiagnosticComputer {
 
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Reference
-				&& !hasDefinition(link.href.ref)
+				&& (link.href.heading === 'unresolved' || !definitions.lookup(link.href.ref))
 				&& !ignoreLabel(link.href.ref)
 			) {
 				yield {

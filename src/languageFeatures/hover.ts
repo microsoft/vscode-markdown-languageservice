@@ -46,6 +46,9 @@ export class MdHoverProvider {
 			};
 		}
 
+		if (link.href.kind === HrefKind.Unresolved) {
+			return undefined;
+		}
 		const uri = link.href.kind === HrefKind.External ? link.href.uri : link.href.path;
 		const mediaType = getMediaPreviewType(uri);
 		const maxWidth = 300;

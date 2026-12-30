@@ -22,7 +22,7 @@ function getFileReferences(store: DisposableStore, resource: URI, workspace: IWo
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const computer = store.add(new MdReferencesProvider(getLsConfiguration({}), engine, workspace, tocProvider, linkCache, nulLogger));
+	const computer = store.add(new MdReferencesProvider(getLsConfiguration({}), workspace, tocProvider, linkCache, nulLogger));
 	return computer.getReferencesToFileInWorkspace(resource, noopToken);
 }
 

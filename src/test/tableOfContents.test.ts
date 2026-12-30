@@ -77,6 +77,25 @@ suite('Table of contents', () => {
 		assert.strictEqual((provider.lookupByFragment('FOO'))!.declarationLocation.range.start.line, 0);
 	});
 
+	test('Header ranges should preserve containers when the parser omits inline tokens', async () => {
+		const doc = new InMemoryDocument(testFileName, joinLines(
+			`> # C# ###`,
+			``,
+			`> 1. Foo`,
+			`>    More`,
+			`>    ===`,
+		));
+		const engine = createNewMarkdownEngine();
+		const tokens = (await engine.tokenize(doc)).filter(token => token.type !== 'inline');
+		const toc = await TableOfContents.create({ ...engine, tokenize: async () => tokens }, doc, noopToken);
+
+		const titles = toc.entries.map(entry => {
+			assert.ok(entry.kind === 'header');
+			return doc.getText(entry.idDeclarationLocation.range);
+		});
+		assert.deepStrictEqual(titles, ['C#', 'Foo\n>    More']);
+	});
+
 	test('should handle special characters #44779', async () => {
 		const doc = new InMemoryDocument(testFileName, joinLines(
 			`# Indentação`,

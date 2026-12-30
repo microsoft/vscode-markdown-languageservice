@@ -974,10 +974,11 @@ suite('Link computer', () => {
 
 	test(`Should allow links to end with ':' if they are not link defs (https://github.com/microsoft/vscode/issues/162691)`, async () => {
 		const links = await getLinksForText(joinLines(
-			`- [@just-web/contributions]: abc`,
+			`- [@just-web/contributions]: dependency of other packages`,
 			`- [@just-web/contributions]:`,
 			`- [@just-web/contributions][]:`,
 			`- [@just-web/contributions][ref]:`,
+			`- [@just-web/contributions]: abc`,
 		));
 
 		assertLinksEqual(links, [
@@ -985,6 +986,7 @@ suite('Link computer', () => {
 			lsp.Range.create(1, 3, 1, 26),
 			lsp.Range.create(2, 3, 2, 26),
 			lsp.Range.create(3, 28, 3, 31),
+			{ range: lsp.Range.create(4, 29, 4, 32), sourceText: 'abc' },
 		]);
 	});
 
@@ -1295,6 +1297,18 @@ suite('Link provider', () => {
 		await assertFileLinkTarget(doc, new InMemoryWorkspace([]), uri);
 	});
 
+	test('Should not link heading text to a definition inside prose', async () => {
+		const links = await getLinksForFile(joinLines(
+			'# See [Guide] and [Real]', '', 'See [Guide]', '[Guide]: guide.md', '', '[Real]: real.md',
+		));
+		assertLinksEqual(links, [
+			lsp.Range.create(0, 19, 0, 23),
+			lsp.Range.create(2, 5, 2, 10),
+			lsp.Range.create(3, 9, 3, 17),
+			lsp.Range.create(5, 8, 5, 15),
+		]);
+	});
+
 	test('Should preserve parsed HTML fragments and reference definition targets', async () => {
 		const doc = new InMemoryDocument(testFile, joinLines(
 			'<a href="file.pdf&#35;page=3">pdf</a>',
@@ -1476,6 +1490,14 @@ suite('Link provider', () => {
 			const resolved1 = await provider.resolveDocumentLink(links[1], noopToken);
 			assert.strictEqual(resolved1?.target, expectedFragmentTarget);
 		}
+	});
+
+	test('Should resolve an angle-bracket fragment to a literal HTML id before a similar heading', async () => {
+		const doc = new InMemoryDocument(testFile, joinLines('# FooBar', '', '<div id="foo.bar"></div>', '', '[link](<#foo.bar>)'));
+		const provider = createLinkProvider(new InMemoryWorkspace([doc]));
+		const [link] = await provider.provideDocumentLinks(doc, noopToken);
+		const resolved = await provider.resolveDocumentLink(link, noopToken);
+		assert.strictEqual(resolved?.target, doc.$uri.with({ fragment: 'L3,10' }).toString(true));
 	});
 
 	test('Should resolve link to HTML id anchor in same file', async () => {

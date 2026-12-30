@@ -10,7 +10,7 @@ import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { ExternalHref, findLinkAtPosition, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { arePositionsEqual, comparePosition, isBefore, translatePosition } from '../types/position.js';
 import { rangeIntersects } from '../types/range.js';
 import { ITextDocument, getDocUri } from '../types/textDocument.js';
@@ -160,22 +160,18 @@ export class MdLinkComputer {
 		this.#workspace = workspace;
 	}
 
-	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken, metadata?: LinkMetadata): Promise<MdLink[]> {
+	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken, nestedAttributes?: number[]): Promise<MdLink[]> {
 		const tokens = await this.#tokenizer.tokenize(document);
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
-		const nestedAttributes = metadata?.nestedAttributes;
-		const { labels, autoLinks: autoLinkRanges, noLinkRanges: codeRanges, definitions, excluded, hasDefinition } = scanLinks(document, tokens);
+		const { labels, autoLinks: autoLinkRanges, noLinkRanges: codeRanges, definitions, excluded } = scanLinks(document, tokens);
 		const noLinkRanges = codeRanges.concatInline(excluded);
 		const offsets: number[] | undefined = nestedAttributes && (labels.length || autoLinkRanges.length) ? [] : undefined;
 		const htmlLinks = document.getText().includes('<') ? this.#getHtmlLinks(document, noLinkRanges, offsets) : [];
 		const attributes = htmlLinks.map(link => link.source.hrefRange);
 		const markdownRanges = noLinkRanges.concatInline(attributes);
-		if (metadata) {
-			metadata.hasBlockDefinition = hasDefinition;
-		}
 		const { inlineLinks, references } = this.#getMarkdownLinks(document, labels, markdownRanges);
 		const links = inlineLinks.concat(references);
 		let autoLinks: MdLink[] = [];
@@ -216,7 +212,7 @@ export class MdLinkComputer {
 				}
 			}
 			const target = createHref(docUri, linkText.trim(), this.#workspace);
-			if (!target) {
+			if (!target && isInParagraph) {
 				continue;
 			}
 			links.push({
@@ -234,7 +230,7 @@ export class MdLinkComputer {
 					titleRange,
 				},
 				ref,
-				href: target,
+				href: target ?? { kind: HrefKind.Unresolved },
 			});
 		}
 		return links.concat(autoLinks, html);
@@ -247,7 +243,7 @@ export class MdLinkComputer {
 		let nestedReference = false;
 		for (const label of labels) {
 			const { start, close, target } = label;
-			if (close < 0 || label.invalidated || (label.unresolved && (label.requiresDefinition || start < labelEnd)) || noLinkRanges.containsOffset(document, start)) {
+			if (close < 0 || label.invalidated || (label.unresolved && (label.requiresDefinition || (!label.image && start < labelEnd))) || noLinkRanges.containsOffset(document, start)) {
 				continue;
 			}
 			if (target) {
@@ -312,7 +308,7 @@ export class MdLinkComputer {
 		}
 	}
 
-	#getReferenceLink(document: ITextDocument, { start, close, referenceEnd, reference }: Label): MdLink | undefined {
+	#getReferenceLink(document: ITextDocument, { start, close, referenceEnd, reference, inHeading, unresolved }: Label): MdLink | undefined {
 		if (!reference) {
 			return;
 		}
@@ -326,7 +322,7 @@ export class MdLinkComputer {
 			if (ref.startsWith('^') && text[close + 1] === ':') {
 				return;
 			}
-			if (open === start && /^x$/i.test(ref) && /^\s*[-*+]\s*$/.test(text.slice(start - linkStart.character, start))) {
+			if (!inHeading && open === start && /^x$/i.test(ref) && /^\s*[-*+]\s*$/.test(text.slice(start - linkStart.character, start))) {
 				return;
 			}
 		}
@@ -350,7 +346,12 @@ export class MdLinkComputer {
 				hrefFragmentRange: undefined,
 				titleRange: undefined,
 			},
-			href: { kind: HrefKind.Reference, ref }
+			href: {
+				kind: HrefKind.Reference,
+				ref,
+				syntax: !referenceEnd ? 'shortcut' : explicit ? 'full' : 'collapsed',
+				heading: !inHeading ? undefined : unresolved ? 'unresolved' : 'resolved',
+			}
 		};
 	}
 
@@ -433,17 +434,12 @@ function linkOverlapChecker(document: ITextDocument, links: readonly MdLink[]) {
 	};
 }
 
-interface LinkMetadata {
-	readonly nestedAttributes: number[];
-	hasBlockDefinition?: (ref: string) => boolean;
-}
-
 export interface MdDocumentLinksInfo {
+	readonly allLinks: readonly MdLink[];
 	readonly links: readonly MdLink[];
 	/** Start/end offset pairs in source order, only for HTML values overlapping Markdown links. */
 	readonly nestedAttributes: readonly number[];
 	readonly definitions: LinkDefinitionSet;
-	readonly hasDefinition: (ref: string) => boolean;
 }
 
 /**
@@ -484,14 +480,18 @@ export class MdLinkProvider extends Disposable {
 	public async getLinksWithoutCaching(doc: ITextDocument, token: lsp.CancellationToken): Promise<MdDocumentLinksInfo> {
 		this.#logger.log(LogLevel.Debug, 'LinkProvider.compute', { document: doc.uri, version: doc.version });
 
-		const metadata: LinkMetadata = { nestedAttributes: [] };
-		const links = await this.#linkComputer.getAllLinks(doc, token, metadata);
-		const definitions = new LinkDefinitionSet(links);
+		const nestedAttributes: number[] = [];
+		const allLinks = await this.#linkComputer.getAllLinks(doc, token, nestedAttributes);
+		// Label lookup and sorting need all declarations, even when a destination
+		// cannot be resolved for navigation or diagnostics.
+		const links = allLinks.some(link => link.href.kind === HrefKind.Unresolved)
+			? allLinks.filter(link => link.href.kind !== HrefKind.Unresolved)
+			: allLinks;
 		return {
+			allLinks,
 			links,
-			nestedAttributes: metadata.nestedAttributes,
-			definitions,
-			hasDefinition: ref => !!definitions.lookup(ref) || !!metadata.hasBlockDefinition?.(ref),
+			nestedAttributes,
+			definitions: new LinkDefinitionSet(allLinks),
 		};
 	}
 
@@ -584,13 +584,8 @@ export class MdLinkProvider extends Disposable {
 		}
 
 		if (doc) {
-			const toc = await this.#tocProvider.getForContainingDoc(doc, token);
-			let entry = toc.lookByLink({ fragment: linkData.fragment, isAngleBracketLink: linkData.isAngleBracketLink });
-			if (!entry) {
-				// Also check HTML id attributes
-				const tocWithHtmlIds = await this.#tocProvider.getForDocument(doc, { includeHtmlIds: true });
-				entry = tocWithHtmlIds.lookByLink({ fragment: linkData.fragment, isAngleBracketLink: linkData.isAngleBracketLink });
-			}
+			const toc = await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: true });
+			const entry = toc.lookByLink(linkData);
 			if (entry) {
 				return {
 					kind: 'file',
@@ -627,6 +622,8 @@ export class MdLinkProvider extends Disposable {
 			return undefined;
 		}
 		switch (link.href.kind) {
+			case HrefKind.Unresolved:
+				return undefined;
 			case HrefKind.External: {
 				return {
 					range: link.source.hrefRange,
@@ -645,7 +642,7 @@ export class MdLinkProvider extends Disposable {
 				// We only render reference links in the editor if they are actually defined.
 				// This matches how reference links are rendered by markdown-it.
 				const def = definitionSet.lookup(link.href.ref);
-				if (!def) {
+				if (link.href.heading === 'unresolved' || !def || def.href.kind === HrefKind.Unresolved) {
 					return undefined;
 				}
 
@@ -685,6 +682,17 @@ export class MdLinkProvider extends Disposable {
 			fragment: startFragment + endFragment
 		}).toString(true);
 	}
+}
+
+export async function getLinkAtPosition(document: ITextDocument, links: readonly MdLink[], position: lsp.Position, tocProvider: MdTableOfContentsProvider) {
+	const link = findLinkAtPosition(links, position);
+	if (link?.href.kind === HrefKind.Reference && link.href.ref.includes('<')) {
+		const toc = await tocProvider.getForDocument(document, { includeHtmlIds: true });
+		if (toc.lookupByPosition(position)?.kind === 'html-id') {
+			return undefined;
+		}
+	}
+	return link;
 }
 
 export function createWorkspaceLinkCache(

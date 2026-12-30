@@ -7,13 +7,14 @@ import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../config.js';
 import { MdDocumentHighlightProvider } from '../languageFeatures/documentHighlights.js';
-import { MdLinkProvider } from '../languageFeatures/documentLinks.js';
+import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { noopToken } from '../util/cancellation.js';
+import { URI } from '../util/vscodeUri.js';
 import { IWorkspace } from '../workspace.js';
 import { createNewMarkdownEngine } from './engine.js';
-import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { InMemoryNotebookWorkspace, InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { assertRangeEqual, DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
@@ -22,8 +23,8 @@ function getDocumentHighlights(store: DisposableStore, doc: InMemoryDocument, po
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const config = getLsConfiguration({});
-	const linkProvider = store.add(new MdLinkProvider(config, engine, workspace, tocProvider, nulLogger));
-	const provider = new MdDocumentHighlightProvider(config, tocProvider, linkProvider);
+	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
+	const provider = new MdDocumentHighlightProvider(config, workspace, tocProvider, linkCache);
 	return provider.getDocumentHighlights(doc, pos, noopToken);
 }
 
@@ -38,6 +39,141 @@ function assertHighlightsEqual(actualHighlights: readonly lsp.DocumentHighlight[
 }
 
 suite('Document highlights', () => {
+	test('Line and top-of-file highlights should not load sibling notebook cells', withStore(async (store) => {
+		const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+		const doc = new InMemoryDocument(uri.with({ fragment: 'one' }), joinLines('[a](#L3)', '[b](#3)', '[c](#)', '[d](#target)'));
+		const sibling = new InMemoryDocument(uri.with({ fragment: 'two' }), '# Target');
+		const workspace = store.add(new InMemoryNotebookWorkspace([doc, sibling]));
+		const opened = new Set<string>();
+		const open = workspace.openMarkdownDocument.bind(workspace);
+		workspace.openMarkdownDocument = uri => {
+			opened.add(uri.toString());
+			return open(uri);
+		};
+		for (const line of [0, 2]) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: 5 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => doc.getText(h.range)), line === 0 ? ['#L3', '#3'] : ['#']);
+		}
+		assert.strictEqual(opened.size, 0);
+		await getDocumentHighlights(store, doc, { line: 3, character: 6 }, workspace);
+		assert.ok(opened.has(sibling.uri));
+	}));
+
+	test('Should distinguish an exact file from its Markdown sibling for paths and fragments', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[one](<a#Foo.Bar>)', '[two](a.md#foobar)', '[three](a#foobar)'));
+		const md = new InMemoryDocument(workspacePath('a.md'), '# FooBar');
+		const workspace = store.add(new InMemoryWorkspace([doc, md, workspacePath('a')]));
+		for (const line of [0, 1, 2]) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: 12 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => h.range.start.line), [line]);
+		}
+		const paths = await getDocumentHighlights(store, doc, { line: 0, character: 7 }, workspace);
+		assert.deepStrictEqual(paths.map(h => h.range.start.line), [0, 2]);
+	}));
+
+	test('Should keep top-of-file links separate from headings with an empty slug', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '#\n\n[top](#)');
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const pos of [lsp.Position.create(0, 0), lsp.Position.create(2, 7)]) {
+			const highlights = await getDocumentHighlights(store, doc, pos, workspace);
+			assert.deepStrictEqual(highlights.map(h => h.range.start.line), [pos.line]);
+		}
+	}));
+
+	test('Should distinguish line jumps from similarly named heading links', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# L.3', '', '[heading](<#L.3>)', '[line](#L3)', '[again](#L3)'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const line of [2, 3]) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: line === 2 ? 13 : 9 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => h.range.start.line), line === 2 ? [0, 2] : [3, 4]);
+		}
+	}));
+
+	test('Should highlight equivalent line ranges only in the same file', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[a](#L3) [b](#l3) [c](#3) [d](#3,1) [e](#L3,2) [f](other.md#3)',
+			'[a](#L3-L4) [b](#l3-l4) [c](#3-4) [d](#3,1-4,1) [e](#3-4,2)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const [line, expected] of [['#L3', '#l3', '#3', '#3,1'], ['#L3-L4', '#l3-l4', '#3-4', '#3,1-4,1']].entries()) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: 6 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => doc.getText(h.range)), expected);
+		}
+	}));
+
+	test('Should highlight the id and not its enclosing reference label or a similar heading', withStore(async (store) => {
+		const label = '[Title <span id="foo.bar"></span>]';
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(`# ${label}`, '# FooBar', '', `${label}: guide.md`, '', '[id](<#foo.bar>) [title](#foobar)'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const pos of [doc.positionAt(doc.getText().indexOf('foo.bar')), lsp.Position.create(5, 9)]) {
+			const highlights = await getDocumentHighlights(store, doc, pos, workspace);
+			assert.deepStrictEqual(highlights.map(h => doc.getText(h.range)), ['foo.bar', '#foo.bar']);
+		}
+	}));
+
+	test('Should highlight a reference and its definition without a workspace folder', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# See [Guide]', '', '[Guide]: /guide.md'));
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		assertHighlightsEqual(await getDocumentHighlights(store, doc, { line: 2, character: 3 }, workspace),
+			{ range: lsp.Range.create(0, 7, 0, 12) },
+			{ range: lsp.Range.create(2, 1, 2, 6) },
+		);
+	}));
+
+	test('Should match angle-bracket heading text and the corresponding slug', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# A B', '[a](<#A B>) [b](#a-b)'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const position of [lsp.Position.create(0, 3), lsp.Position.create(1, 7)]) {
+			assertHighlightsEqual(await getDocumentHighlights(store, doc, position, workspace),
+				{ range: lsp.Range.create(0, 0, 0, 5) },
+				{ range: lsp.Range.create(1, 5, 1, 9) },
+				{ range: lsp.Range.create(1, 16, 1, 20) },
+			);
+		}
+	}));
+
+	test('Should highlight an HTML id instead of its enclosing Setext heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo', 'More <span id="anchor"></span>', '===', '', '[jump](#anchor)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		assertHighlightsEqual(await getDocumentHighlights(store, doc, { line: 1, character: 16 }, workspace),
+			{ range: lsp.Range.create(1, 15, 1, 21) },
+			{ range: lsp.Range.create(4, 7, 4, 14) },
+		);
+	}));
+
+	test('Should distinguish bracketed heading text from unresolved references in the body', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# API [v2]', '', '[jump](#api-v2)', '[v2]'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		assertHighlightsEqual(await getDocumentHighlights(store, doc, { line: 0, character: 8 }, workspace),
+			{ range: lsp.Range.create(0, 0, 0, 10) },
+			{ range: lsp.Range.create(2, 7, 2, 14) },
+		);
+		assertHighlightsEqual(await getDocumentHighlights(store, doc, { line: 3, character: 2 }, workspace),
+			{ range: lsp.Range.create(3, 1, 3, 3) },
+		);
+	}));
+
+	test('Should highlight a link target instead of its enclosing Setext heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo',
+			'[see](#target)',
+			'===',
+			'',
+			'# Target',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const highlights = await getDocumentHighlights(store, doc, { line: 1, character: 8 }, workspace);
+		assertHighlightsEqual(highlights,
+			{ range: lsp.Range.create(4, 0, 4, 8) },
+			{ range: lsp.Range.create(1, 6, 1, 13) },
+		);
+	}));
+
 	test('Should highlight fragment when on header', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`# A b C`,

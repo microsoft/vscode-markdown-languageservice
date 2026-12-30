@@ -24,7 +24,7 @@ async function getReferences(store: DisposableStore, doc: InMemoryDocument, pos:
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const provider = store.add(new MdReferencesProvider(getLsConfiguration({}), engine, workspace, tocProvider, linkCache, nulLogger));
+	const provider = store.add(new MdReferencesProvider(getLsConfiguration({}), workspace, tocProvider, linkCache, nulLogger));
 	const refs = await provider.provideReferences(doc, pos, { includeDeclaration: true }, noopToken);
 	return refs.sort((a, b) => {
 		const pathCompare = a.uri.toString().localeCompare(b.uri.toString());
@@ -55,6 +55,20 @@ function assertReferencesEqual(actualRefs: readonly lsp.Location[], ...expectedR
 
 
 suite('References', () => {
+	test('Should find references to a link label in a Setext continuation', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo',
+			'[see][abc]',
+			'===',
+			'',
+			'[abc]: https://example.org',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const refs = await getReferences(store, doc, { line: 1, character: 7 }, workspace);
+		assertReferencesEqual(refs, { uri: doc.$uri, line: 1 }, { uri: doc.$uri, line: 4 });
+	}));
+
 	test('Should not return references when not on header or link', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`# abc`,

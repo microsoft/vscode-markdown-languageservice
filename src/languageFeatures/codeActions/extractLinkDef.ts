@@ -123,7 +123,7 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		const base = 'def';
 		for (let i = 1; ; ++i) {
 			const name = i === 1 ? base : `${base}${i}`;
-			if (!linkInfo.hasDefinition(name)) {
+			if (!linkInfo.definitions.lookup(name)) {
 				return name;
 			}
 		}

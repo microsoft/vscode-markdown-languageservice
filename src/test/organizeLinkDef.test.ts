@@ -15,8 +15,7 @@ import { InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
-async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, removeUnused = false): Promise<lsp.TextEdit[]> {
-	const workspace = store.add(new InMemoryWorkspace([doc]));
+async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, removeUnused = false, workspace = store.add(new InMemoryWorkspace([doc]))): Promise<lsp.TextEdit[]> {
 	const engine = createNewMarkdownEngine();
 	const config = getLsConfiguration({});
 
@@ -27,6 +26,22 @@ async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, r
 }
 
 suite('Organize link definitions', () => {
+	test('Should keep duplicate definitions in place when either destination is unresolved', withStore(async (store) => {
+		for (const [first, second] of [['https://example.com', '/guide.md'], ['/guide.md', 'https://example.com']]) {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[x]', '', `[x]: ${first}`, '', 'Text', '', `[X]: ${second}`));
+			const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+			for (const removeUnused of [true, false]) {
+				assert.deepStrictEqual(await getOrganizeEdits(store, doc, removeUnused, workspace), []);
+			}
+		}
+	}));
+
+	test('Should leave unresolved definitions in place without a workspace folder', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# [Foo]', '[foo]: /url', '[unused]: /other', '> bar'));
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		assert.deepStrictEqual(await getOrganizeEdits(store, doc, true, workspace), []);
+	}));
+
 	test('Should return empty edit for file without links', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`# h1`));
 		const edits = await getOrganizeEdits(store, doc);

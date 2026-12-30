@@ -8,12 +8,14 @@ import { HTMLElement, parse as parseHtml } from 'node-html-parser';
 import { URI } from './util/vscodeUri.js';
 import { ILogger, LogLevel } from './logging.js';
 import { IMdParser, Token } from './parser.js';
-import { ISlug, ISlugifier } from './slugify.js';
+import { githubSlugifier, ISlug, ISlugifier } from './slugify.js';
+import { rangeContains } from './types/range.js';
 import { getDocUri, getLine, ITextDocument } from './types/textDocument.js';
 import { Disposable } from './util/dispose.js';
 import { getHtmlAttributeValueRange } from './util/html.js';
-import { scanLinks } from './util/linkScanner.js';
+import { isEscaped, scanLinks } from './util/linkScanner.js';
 import { NoLinkRanges } from './util/noLinkRanges.js';
+import { parseLocationInfoFromFragment } from './util/path.js';
 import { ResourceMap } from './util/resourceMap.js';
 import { IWorkspace } from './workspace.js';
 import { MdDocumentInfoCache } from './workspaceCache.js';
@@ -22,6 +24,7 @@ export type TocEntry = TocHeaderEntry | TocHtmlIdEntry;
 
 export interface TocHeaderEntry {
 	readonly kind: 'header';
+	readonly isSetext: boolean;
 
 	readonly slug: ISlug;
 
@@ -104,59 +107,16 @@ export class TableOfContents {
 			return new TableOfContents([], parser.slugifier);
 		}
 
-		const headerEntries = await this.#buildTocFromTokens(parser, document, tokens, token);
-		if (token.isCancellationRequested) {
-			return new TableOfContents([], parser.slugifier);
-		}
-
-		if (options?.includeHtmlIds) {
-			const htmlIdEntries = this.#getHtmlIdEntries(parser, document, tokens);
-
-			// Filter out html id entries that duplicate existing header slugs
-			const headerSlugs = new Set(headerEntries.map(e => e.slug.value));
-			const uniqueHtmlIds = htmlIdEntries.filter(e => !headerSlugs.has(e.slug.value));
-
-			return new TableOfContents([...headerEntries, ...uniqueHtmlIds], parser.slugifier);
-		}
-
-		return new TableOfContents(headerEntries, parser.slugifier);
+		const headers = this.#buildTocFromTokens(parser, document, tokens);
+		const htmlIds = options?.includeHtmlIds ? this.#getHtmlIdEntries(parser, document, tokens) : [];
+		return new TableOfContents(headers, parser.slugifier, htmlIds);
 	}
 
-	public static async createForContainingDoc(parser: IMdParser, workspace: IWorkspace, document: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TableOfContents> {
-		const context = workspace.getContainingDocument?.(getDocUri(document));
-		if (context) {
-			const entries = (await Promise.all(Array.from(context.children, async cell => {
-				const doc = await workspace.openMarkdownDocument(cell.uri);
-				if (!doc || token.isCancellationRequested) {
-					return [];
-				}
-				return this.#buildToc(parser, doc, token, options);
-			}))).flat();
-			return new TableOfContents(entries, parser.slugifier);
-		}
-
-		return this.create(parser, document, token, options);
+	public static combine(cells: readonly (TableOfContents | undefined)[], slugifier: ISlugifier): TableOfContents {
+		return new TableOfContents(cells.flatMap(cell => cell?.headers ?? []), slugifier, cells.flatMap(cell => cell ? cell.#htmlIds : []));
 	}
 
-	static async #buildToc(parser: IMdParser, document: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TocEntry[]> {
-		const tokens = await parser.tokenize(document);
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
-		const headerEntries = await this.#buildTocFromTokens(parser, document, tokens, token);
-
-		if (options?.includeHtmlIds) {
-			const htmlIdEntries = this.#getHtmlIdEntries(parser, document, tokens);
-			const headerSlugs = new Set(headerEntries.map(e => e.slug.value));
-			const uniqueHtmlIds = htmlIdEntries.filter(e => !headerSlugs.has(e.slug.value));
-			return [...headerEntries, ...uniqueHtmlIds];
-		}
-
-		return headerEntries;
-	}
-
-	static async #buildTocFromTokens(parser: IMdParser, document: ITextDocument, tokens: readonly Token[], _token: lsp.CancellationToken): Promise<TocEntry[]> {
+	static #buildTocFromTokens(parser: IMdParser, document: ITextDocument, tokens: readonly Token[]): TocHeaderEntry[] {
 		const docUri = getDocUri(document);
 
 		const toc: TocHeaderEntry[] = [];
@@ -192,21 +152,26 @@ export class TableOfContents {
 
 			const lineNumber = open.map[0];
 			const line = getLine(document, lineNumber);
+			const inline = body.find(token => token.type === 'inline');
+			// The inline map covers all title lines but excludes the Setext underline.
+			const lastLineNumber = inline?.map ? inline.map[1] - 1 : Math.max(lineNumber, open.map[1] - 2);
+			const lastLine = lastLineNumber === lineNumber ? line : getLine(document, lastLineNumber);
 			const bodyText = TableOfContents.#getHeaderTitleAsPlainText(body);
 			const slug = slugBuilder.add(bodyText);
 
 			const headerLocation: lsp.Location = {
 				uri: docUri.toString(),
-				range: lsp.Range.create(lineNumber, 0, lineNumber, line.length)
+				range: lsp.Range.create(lineNumber, 0, lastLineNumber, lastLine.length)
 			};
 
 			const headerTextLocation: lsp.Location = {
 				uri: docUri.toString(),
-				range: lsp.Range.create(lineNumber, line.match(/^#+\s*/)?.[0].length ?? 0, lineNumber, line.length - (line.match(/\s*#*$/)?.[0].length ?? 0))
+				range: TableOfContents.#getHeaderTextRange(open.markup, inline?.content, headerLocation.range, line, lastLine)
 			};
 
 			toc.push({
 				kind: 'header',
+				isSetext: open.markup === '=' || open.markup === '-',
 				slug,
 				text: bodyText.trim(),
 				level: TableOfContents.#getHeaderLevel(open.markup),
@@ -217,15 +182,11 @@ export class TableOfContents {
 		}
 
 		// Get full range of section
-		return toc.map((entry, startIndex): TocEntry => {
-			if (entry.kind !== 'header') {
-				return entry;
-			};
-
+		return toc.map((entry, startIndex): TocHeaderEntry => {
 			let end: number | undefined = undefined;
 			for (let i = startIndex + 1; i < toc.length; ++i) {
 				const targetToc = toc[i];
-				if (targetToc.kind === 'header' && targetToc.level <= entry.level) {
+				if (targetToc.level <= entry.level) {
 					end = targetToc.declarationLocation.range.start.line - 1;
 					break;
 				}
@@ -241,6 +202,32 @@ export class TableOfContents {
 				}
 			};
 		});
+	}
+
+	static #getHeaderTextRange(markup: string, rawText: string | undefined, range: lsp.Range, line: string, lastLine: string): lsp.Range {
+		const isAtx = markup.startsWith('#');
+		const markerEnd = isAtx ? line.indexOf(markup) + markup.length : 0;
+		const firstLine = isAtx ? rawText : rawText?.split('\n', 1)[0];
+		if (firstLine) {
+			// ATX text follows the opening hashes. Setext text ends the line,
+			// and continuation lines can have their own container prefixes.
+			const start = isAtx ? line.indexOf(firstLine, markerEnd) : line.lastIndexOf(firstLine);
+			if (start >= 0) {
+				const end = range.start.line === range.end.line ? start + firstLine.length : lastLine.trimEnd().length;
+				return lsp.Range.create(range.start.line, start, range.end.line, end);
+			}
+		}
+
+		// Empty ATX titles and parsers without matching inline source.
+		if (isAtx) {
+			const rest = line.slice(markerEnd);
+			const start = line.length - rest.trimStart().length;
+			const text = rest.replace(/[ \t]#+[ \t]*$/, '').trim();
+			return lsp.Range.create(range.start.line, start, range.start.line, start + text.length);
+		}
+
+		const prefix = line.match(/^(?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*/)?.[0] ?? '';
+		return lsp.Range.create(range.start.line, prefix.length, range.end.line, lastLine.length);
 	}
 
 	static #getHeaderLevel(markup: string): number {
@@ -289,65 +276,122 @@ export class TableOfContents {
 		}
 
 		const docUri = getDocUri(document);
-		const noLinkRanges = text.includes('`') || text.includes('<!--')
-			? scanLinks(document, tokens).noLinkRanges
-			: NoLinkRanges.fromBlocks(tokens);
+		const noLinkRanges = TableOfContents.#getHtmlIdExclusions(document, tokens, text);
 
 		const entries: TocHtmlIdEntry[] = [];
-		const existingSlugs = new Set<string>();
-
-		this.#collectHtmlIdEntries(tree, document, parser, docUri, noLinkRanges, existingSlugs, entries);
+		this.#collectHtmlIdEntries(tree, document, parser, docUri, noLinkRanges, entries);
 
 		return entries;
 	}
 
-	static #collectHtmlIdEntries(node: HTMLElement, document: ITextDocument, parser: IMdParser, docUri: URI, noLinkRanges: NoLinkRanges, existingSlugs: Set<string>, entries: TocHtmlIdEntry[]): void {
+	static #getHtmlIdExclusions(document: ITextDocument, tokens: readonly Token[], text: string): NoLinkRanges {
+		if (!text.includes('[') && !text.includes('`') && !text.includes('<!--')) {
+			return NoLinkRanges.fromBlocks(tokens);
+		}
+		const { noLinkRanges, definitions, labels, hasDefinition } = scanLinks(document, tokens);
+		const hidden = definitions.filter(def => !def.isInParagraph).map(def => def.range);
+		for (const label of labels) {
+			if (label.invalidated || (!label.image && !label.target && !label.referenceEnd)) {
+				continue;
+			}
+			if (!label.target && !(label.reference && hasDefinition(label.reference.text))) {
+				continue;
+			}
+			// Images render their labels as alt text. Only ordinary link labels can emit HTML.
+			const start = label.image ? label.start : label.close + 1;
+			const end = label.target?.end ?? label.referenceEnd ?? label.close + 1;
+			if (start < end) {
+				hidden.push(lsp.Range.create(document.positionAt(start), document.positionAt(end)));
+			}
+		}
+		return noLinkRanges.concatInline(hidden);
+	}
+
+	static #collectHtmlIdEntries(node: HTMLElement, document: ITextDocument, parser: IMdParser, docUri: URI, noLinkRanges: NoLinkRanges, entries: TocHtmlIdEntry[]): void {
 		const idValue = node.attributes?.['id'];
-		if (idValue) {
+		if (idValue && (!isEscaped(document.getText(), node.range[0]) || noLinkRanges.containsOffset(document, node.range[0]))) {
 			const range = getHtmlAttributeValueRange(document, node, 'id');
 			// Exclude code blocks and inline code, but allow html_block since ids inside HTML are valid
 			if (range && !noLinkRanges.contains(range.start, 'html_block')) {
-				const slug = parser.slugifier.fromFragment(idValue);
-				if (!existingSlugs.has(slug.value)) {
-					existingSlugs.add(slug.value);
-					entries.push({
-						kind: 'html-id',
-						slug,
-						text: idValue,
-						declarationLocation: { uri: docUri.toString(), range },
-					});
-				}
+				entries.push({
+					kind: 'html-id',
+					slug: parser.slugifier.fromFragment(idValue),
+					text: idValue,
+					declarationLocation: { uri: docUri.toString(), range },
+				});
 			}
 		}
 
 		for (const child of node.childNodes) {
 			if (child instanceof HTMLElement) {
-				this.#collectHtmlIdEntries(child, document, parser, docUri, noLinkRanges, existingSlugs, entries);
+				this.#collectHtmlIdEntries(child, document, parser, docUri, noLinkRanges, entries);
 			}
 		}
 	}
 
 	readonly #slugifier: ISlugifier;
+	readonly #htmlIds: readonly TocHtmlIdEntry[];
+	#bySlug?: Map<string, TocEntry>;
+	public readonly entries: readonly TocEntry[];
 
 	private constructor(
-		public readonly entries: readonly TocEntry[],
+		public readonly headers: readonly TocHeaderEntry[],
 		slugifier: ISlugifier,
+		htmlIds: readonly TocHtmlIdEntry[] = [],
 	) {
 		this.#slugifier = slugifier;
+		this.#htmlIds = htmlIds;
+		this.entries = headers;
+		if (htmlIds.length) {
+			// Keep all declarations selectable, but only offer the winning fragment targets.
+			const seen = new Set(headers.map(header => header.slug.value));
+			const entries: TocEntry[] = [...headers];
+			for (const id of htmlIds) {
+				if (!seen.has(id.slug.value)) {
+					seen.add(id.slug.value);
+					entries.push(id);
+				}
+			}
+			this.entries = entries;
+		}
 	}
 
 	public lookupByFragment(fragmentText: string): TocEntry | undefined {
-		const slug = this.#slugifier.fromFragment(fragmentText);
+		return this.lookupBySlug(this.#slugifier.fromFragment(fragmentText));
+	}
+
+	public lookupByPosition(position: lsp.Position): TocEntry | undefined {
+		const contains = (entry: TocEntry) => rangeContains(entry.declarationLocation.range, position);
+		return this.#htmlIds.find(contains) ?? this.headers.find(contains);
+	}
+
+	public lookupBySlug(slug: ISlug): TocEntry | undefined {
+		// Index repeated lookups while respecting custom slugifiers' equality rules.
+		if (this.#slugifier === githubSlugifier) {
+			if (!this.#bySlug) {
+				this.#bySlug = new Map();
+				for (const entry of this.entries) {
+					if (!this.#bySlug.has(entry.slug.value)) {
+						this.#bySlug.set(entry.slug.value, entry);
+					}
+				}
+			}
+			return this.#bySlug.get(slug.value.toLowerCase());
+		}
 		return this.entries.find(entry => entry.slug.equals(slug));
 	}
 
-	public lookupByHeading(text: string): TocEntry | undefined {
-		const slug = this.#slugifier.fromHeading(text);
-		return this.entries.find(entry => entry.slug.equals(slug));
+	#getLinkSlug(fragment: string, isAngleBracketLink: boolean): ISlug {
+		const literal = this.#slugifier.fromFragment(fragment);
+		if (!isAngleBracketLink || this.lookupBySlug(literal)?.kind === 'html-id') {
+			return literal;
+		}
+		const heading = this.#slugifier.fromHeading(fragment);
+		return this.lookupBySlug(heading)?.kind === 'html-id' ? literal : heading;
 	}
 
 	public lookByLink(link: { readonly isAngleBracketLink: boolean; readonly fragment: string; }): TocEntry | undefined {
-		return link.isAngleBracketLink ? this.lookupByHeading(link.fragment) : this.lookupByFragment(link.fragment);
+		return !link.fragment || parseLocationInfoFromFragment(link.fragment) ? undefined : this.lookupBySlug(this.#getLinkSlug(link.fragment, link.isAngleBracketLink));
 	}
 }
 
@@ -395,7 +439,24 @@ export class MdTableOfContentsProvider extends Disposable {
 		return this.#cache.getForDocument(doc);
 	}
 
-	public getForContainingDoc(doc: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TableOfContents> {
-		return TableOfContents.createForContainingDoc(this.#parser, this.#workspace, doc, token, options);
+	public async getForLink(resource: URI, token: lsp.CancellationToken): Promise<TableOfContents | undefined> {
+		const toc = await this.get(resource, { includeHtmlIds: true });
+		return toc && this.#withSiblingCells(resource, toc, token, { includeHtmlIds: true });
+	}
+
+	public async getForContainingDoc(doc: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions, preview?: TableOfContents): Promise<TableOfContents> {
+		const toc = preview ?? await this.getForDocument(doc, options);
+		return this.#withSiblingCells(getDocUri(doc), toc, token, options);
+	}
+
+	async #withSiblingCells(uri: URI, toc: TableOfContents, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TableOfContents> {
+		const context = this.#workspace.getContainingDocument?.(uri);
+		if (!context || token.isCancellationRequested) {
+			return toc;
+		}
+		// Keep the original declaration objects (including their cell URI and range) for reference matching.
+		const cells = await Promise.all(Array.from(context.children, cell =>
+			cell.uri.toString() === uri.toString() ? toc : this.get(cell.uri, options)));
+		return TableOfContents.combine(cells, this.#parser.slugifier);
 	}
 }

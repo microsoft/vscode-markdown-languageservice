@@ -7,6 +7,7 @@ import { Event } from 'vscode-languageserver-protocol';
 import { URI, Utils } from './util/vscodeUri.js';
 import { defaultMarkdownFileExtension, LsConfiguration } from './config.js';
 import { ITextDocument } from './types/textDocument.js';
+import { isSameResource, looksLikePathToResource } from './util/path.js';
 import { ResourceMap } from './util/resourceMap.js';
 
 /**
@@ -205,6 +206,9 @@ export async function openLinkToMarkdownFile(config: LsConfiguration, workspace:
  * @returns The resolved URI or `undefined` if the file does not exist.
  */
 export async function statLinkToMarkdownFile(config: LsConfiguration, workspace: IWorkspace, linkUri: URI, out_statCache?: ResourceMap<{ readonly exists: boolean }>): Promise<URI | undefined> {
+	if (workspace.getContainingDocument?.(linkUri)) {
+		return linkUri;
+	}
 	const exists = async (uri: URI): Promise<boolean> => {
 		const result = await workspace.stat(uri);
 		out_statCache?.set(uri, { exists: !!result });
@@ -222,6 +226,32 @@ export async function statLinkToMarkdownFile(config: LsConfiguration, workspace:
 	}
 
 	return undefined;
+}
+
+/** Match incoming links using the same exact-file precedence as navigation. */
+export function createTargetMatcher(config: LsConfiguration, workspace: IWorkspace, uri: URI) {
+	const context = workspace.getContainingDocument?.(uri);
+	if (context) {
+		const cells = new Set(Array.from(context.children, cell => cell.uri.toString()));
+		return (path: URI) => cells.has(path.toString());
+	}
+
+	const resolvedPaths = new ResourceMap<boolean>();
+	return async (path: URI) => {
+		if (isSameResource(path, uri)) {
+			return true;
+		}
+		if (!looksLikePathToResource(config, path, uri)) {
+			return false;
+		}
+		let matches = resolvedPaths.get(path);
+		if (matches === undefined) {
+			const target = await statLinkToMarkdownFile(config, workspace, path) ?? tryAppendMarkdownFileExtension(config, path);
+			matches = !!target && isSameResource(target, uri);
+			resolvedPaths.set(path, matches);
+		}
+		return matches;
+	};
 }
 
 export function tryAppendMarkdownFileExtension(config: LsConfiguration, linkUri: URI): URI | undefined {

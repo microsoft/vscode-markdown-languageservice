@@ -19,12 +19,15 @@ import { nulLogger } from './nulLogging.js';
 import { DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
 
-function getDefinition(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position, workspace: IWorkspace) {
+function createDefinitionProvider(store: DisposableStore, workspace: IWorkspace) {
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const provider = new MdDefinitionProvider(getLsConfiguration({}), workspace, tocProvider, linkCache);
-	return provider.provideDefinition(doc, pos, noopToken);
+	return new MdDefinitionProvider(getLsConfiguration({}), workspace, tocProvider, linkCache);
+}
+
+function getDefinition(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position, workspace: IWorkspace) {
+	return createDefinitionProvider(store, workspace).provideDefinition(doc, pos, noopToken);
 }
 
 function assertDefinitionsEqual(actualDef: lsp.Definition, ...expectedDefs: { uri: URI; line: number; startCharacter?: number; endCharacter?: number }[]) {
@@ -48,6 +51,74 @@ function assertDefinitionsEqual(actualDef: lsp.Definition, ...expectedDefs: { ur
 }
 
 suite('Definitions', () => {
+	test('Should select an HTML id inside a Setext heading from the id or its link', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo', 'More <span id="anchor"></span>', '===', '', '[jump](#anchor)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		for (const position of [lsp.Position.create(1, 16), lsp.Position.create(4, 9)]) {
+			const defs = await getDefinition(store, doc, position, workspace);
+			assertDefinitionsEqual(defs!, { uri: doc.$uri, line: 1, startCharacter: 15, endCharacter: 21 });
+		}
+	}));
+
+	test('Should fall back to the heading when a reference has no definition', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# API [v2]', '', '[v2]'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const defs = await getDefinition(store, doc, { line: 0, character: 8 }, workspace);
+		assertDefinitionsEqual(defs!, { uri: doc.$uri, line: 0, startCharacter: 0, endCharacter: 10 });
+		assert.strictEqual(await getDefinition(store, doc, { line: 2, character: 2 }, workspace), undefined);
+	}));
+
+	test('A loose definition should not take precedence over a heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'# See [Guide]', '', '[Guide]', '', 'Paragraph', '[Guide]: /home',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const heading = await getDefinition(store, doc, { line: 0, character: 8 }, workspace);
+		assertDefinitionsEqual(heading!, { uri: doc.$uri, line: 0 });
+		const body = await getDefinition(store, doc, { line: 2, character: 2 }, workspace);
+		assertDefinitionsEqual(body!, { uri: doc.$uri, line: 5 });
+	}));
+
+	test('Should follow a link destination inside a Setext heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo',
+			'[see](#target)',
+			'===',
+			'',
+			'# Target',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		const defs = await getDefinition(store, doc, { line: 1, character: 8 }, workspace);
+		assertDefinitionsEqual(defs!, { uri: doc.$uri, line: 4 });
+	}));
+
+	test('List definitions should remain available after removing a heading reference', withStore(async (store) => {
+		const body = joinLines('', '[read][Guide]', '', '- [Guide]: guide.md');
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# [Guide]', body));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const position = lsp.Position.create(2, 9);
+		const provider = createDefinitionProvider(store, workspace);
+		assertDefinitionsEqual((await provider.provideDefinition(doc, position, noopToken))!, { uri: doc.$uri, line: 4 });
+		workspace.updateDocument(doc.replaceContents(joinLines('# Manual', body)));
+		assertDefinitionsEqual((await provider.provideDefinition(doc, position, noopToken))!, { uri: doc.$uri, line: 4 });
+		assertDefinitionsEqual((await getDefinition(store, doc, position, workspace))!, { uri: doc.$uri, line: 4 });
+	}));
+
+	test('Should select a shadowed HTML id by position but the heading by fragment', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('Foo', '<span id="foo"></span>', '===', '', '[jump](#foo)'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const id = await getDefinition(store, doc, lsp.Position.create(1, 11), workspace);
+		assertDefinitionsEqual(id!, { uri: doc.$uri, line: 1, startCharacter: 10, endCharacter: 13 });
+		const heading = await getDefinition(store, doc, lsp.Position.create(4, 9), workspace);
+		assert.deepStrictEqual(heading, lsp.Location.create(doc.uri, lsp.Range.create(0, 0, 1, 22)));
+	}));
+
 	test('Should not return definition when on link text', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`[ref](#abc)`,

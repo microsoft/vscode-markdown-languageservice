@@ -119,6 +119,7 @@ export interface Label {
 	readonly image: boolean;
 	readonly parent?: Label;
 	readonly alternativeOf?: Label;
+	inHeading?: boolean;
 	invalidated?: boolean;
 	containsLink?: boolean;
 	unresolved?: boolean;
@@ -163,7 +164,7 @@ function resolveLabel(label: Label, hasDefinition: (ref: string) => boolean) {
 		}
 		previous.invalidated = true;
 	}
-	if (!label.requiresDefinition && (!label.parent || label.image)) {
+	if (!label.inHeading && !label.requiresDefinition && (!label.parent || label.image)) {
 		return;
 	}
 	if (label.reference && !hasDefinition(label.reference.text)) {
@@ -287,8 +288,14 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 	}
 
 	const html: InlineHtml[] = [];
+	const headingLines = new Set<number>();
 	let row: number[] | null = null;
 	for (const token of tokens) {
+		if (token.type === 'heading_open' && token.map) {
+			for (let line = token.map[0]; line < token.map[1]; ++line) {
+				headingLines.add(line);
+			}
+		}
 		// Table cells share their row's line map.
 		if (token.type === 'tr_open') {
 			row = token.map;
@@ -466,6 +473,9 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 				continue;
 			}
 			label.reference = shortcut;
+		}
+		if (headingLines.size) {
+			label.inHeading = headingLines.has(document.positionAt(open).line);
 		}
 		label.close = start;
 		resolveLabel(label, hasDefinition);

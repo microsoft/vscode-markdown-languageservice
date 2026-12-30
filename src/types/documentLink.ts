@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 import * as lsp from 'vscode-languageserver-protocol';
 import { URI } from '../util/vscodeUri.js';
+import { rangeContains } from './range.js';
 
 export enum HrefKind {
 	External,
 	Internal,
-	Reference
+	Reference,
+	Unresolved
 }
 
 export interface ExternalHref {
@@ -26,6 +28,8 @@ export interface InternalHref {
 export interface ReferenceHref {
 	readonly kind: HrefKind.Reference;
 	readonly ref: string;
+	readonly syntax: 'shortcut' | 'collapsed' | 'full';
+	readonly heading?: 'resolved' | 'unresolved';
 }
 
 export type LinkHref = ExternalHref | InternalHref | ReferenceHref;
@@ -124,7 +128,8 @@ export interface MdLinkDefinition {
 		readonly range: lsp.Range;
 		readonly text: string;
 	};
-	readonly href: ExternalHref | InternalHref;
+	/** The label is still a declaration when its destination needs a workspace folder. */
+	readonly href: ExternalHref | InternalHref | { readonly kind: HrefKind.Unresolved };
 }
 
 export interface MdAutoLink {
@@ -135,6 +140,15 @@ export interface MdAutoLink {
 
 export type MdLink = MdInlineLink | MdLinkDefinition | MdAutoLink;
 
+// Unresolved labels in headings are title text for navigation and rename, but still participate in diagnostics.
+function isHeadingText(link: MdLink): boolean {
+	return link.href.kind === HrefKind.Reference && link.href.heading === 'unresolved';
+}
+
+export function findLinkAtPosition(links: readonly MdLink[], position: lsp.Position): MdLink | undefined {
+	return links.find(link => (rangeContains(link.source.hrefRange, position) && link.href.kind !== HrefKind.Unresolved && !isHeadingText(link))
+		|| (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)));
+}
 
 /**
  * A map that lets you look up definitions by reference name.
@@ -172,14 +186,14 @@ function normalizeRefName(ref: string): string {
 		: lower.toUpperCase();
 }
 
-export function* getReferenceLabelMatches(links: Iterable<MdLink>, ref: string): Iterable<{ link: MdLink; range: lsp.Range }> {
-	const key = normalizeRefName(ref);
+export function* getReferenceLabelMatches(links: Iterable<MdLink>, trigger: MdLink): Iterable<{ link: MdLink; range: lsp.Range }> {
+	const key = normalizeRefName(trigger.kind === MdLinkKind.Definition ? trigger.ref.text : trigger.source.hrefText);
 	for (const link of links) {
 		if (link.kind === MdLinkKind.Definition) {
 			if (normalizeRefName(link.ref.text) === key) {
 				yield { link, range: link.ref.range };
 			}
-		} else if (link.href.kind === HrefKind.Reference && normalizeRefName(link.href.ref) === key) {
+		} else if (link.href.kind === HrefKind.Reference && !isHeadingText(link) && normalizeRefName(link.href.ref) === key) {
 			yield { link, range: link.source.hrefRange };
 		}
 	}

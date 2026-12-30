@@ -9,6 +9,7 @@ import { MdLinkDefinition, ReferenceLinkMap } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
 import { getLine, ITextDocument } from '../types/textDocument.js';
 import { NoLinkRanges } from './noLinkRanges.js';
+import { isEmptyOrWhitespace, r } from './string.js';
 
 export interface ScannedDefinition {
 	readonly isInParagraph: boolean;
@@ -33,7 +34,14 @@ function stripAngleBrackets(link: string) {
 }
 
 // Scan labels independently so a rejected destination cannot consume the next line's label.
-const definitionLabelPattern = /^([ \t>]*)(?:([-+*]|\d{1,9}[.)])[ \t]+)?\[(?!\^)((?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:/gm;
+const referenceLabel = r`(?!\^)(?:\\[^\r\n]|[^\[\]\\\r\n])+`;
+const definitionLabelPattern = new RegExp(r`^((?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*)\[(${referenceLabel})\]:`, 'gm');
+const completeLabelPattern = new RegExp(r`^${referenceLabel}$`);
+
+export function isValidReferenceLabel(label: string): boolean {
+	// CommonMark counts Unicode code points, not UTF-16 code units.
+	return /^.{1,999}$/su.test(label) && !isEmptyOrWhitespace(label) && !label.includes('\0') && completeLabelPattern.test(label);
+}
 
 function quoteDepth(prefix: string): number {
 	return prefix.replace(/[^>]/g, '').length;
@@ -92,7 +100,8 @@ export function scanLinkDefinitions(document: ITextDocument, tokens: readonly To
 			++block;
 		}
 		const rendered = renderedBlocks[block];
-		const [, prefix, listMarker, reference] = label;
+		const [, prefix, reference] = label;
+		const listMarker = /[^ \t>]/.test(prefix);
 		const isInParagraph = !!rendered && rendered.start <= linkStart.line;
 		if (isInParagraph) {
 			if (rendered.type !== 'paragraph_open') {
@@ -125,8 +134,8 @@ export function scanLinkDefinitions(document: ITextDocument, tokens: readonly To
 		if (!titleRange && getLine(document, hrefEnd.line).slice(hrefEnd.character + (isAngleBracketLink ? 1 : 0)).trim()) {
 			continue;
 		}
-		// Preserve list-item shorthand such as "- [ref]: description" (vscode#162691).
-		if (listMarker && !isAngleBracketLink && !titleRange) {
+		// A list item parsed as prose can start with a shortcut followed by a colon (vscode#162691).
+		if (listMarker && isInParagraph) {
 			continue;
 		}
 		lastDefinitionLine = titleRange?.end.line ?? hrefEnd.line;

@@ -10,6 +10,7 @@ import { rangeContains } from '../types/range.js';
 import { ITextDocument } from '../types/textDocument.js';
 import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
 import { MdWorkspaceInfoCache } from '../workspaceCache.js';
+import { getLinkAtPosition } from './documentLinks.js';
 
 export class MdDefinitionProvider {
 
@@ -31,40 +32,26 @@ export class MdDefinitionProvider {
 	}
 
 	async provideDefinition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
-		const toc = await this.#tocProvider.getForDocument(document);
+		const [docLinks] = await this.#linkCache.getForDocs([document]);
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
-		const entryAtPosition = toc.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
-		if (entryAtPosition) {
-			return entryAtPosition.declarationLocation;
+		const link = await getLinkAtPosition(document, docLinks, position, this.#tocProvider);
+		if (!link) {
+			const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
+			return token.isCancellationRequested ? [] : toc.lookupByPosition(position)?.declarationLocation;
 		}
-
-		return this.#getDefinitionOfLinkAtPosition(document, position, token);
+		if (link.href.kind === HrefKind.Reference || (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position))) {
+			const ref = link.kind === MdLinkKind.Definition ? link.ref.text : link.source.hrefText;
+			const def = new LinkDefinitionSet(docLinks).lookup(ref);
+			return def ? { range: def.source.range, uri: def.source.resource.toString() } : undefined;
+		}
+		return this.#getDefinitionOfLink(link, token);
 	}
 
-	async #getDefinitionOfLinkAtPosition(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
-		const docLinks = (await this.#linkCache.getForDocs([document]))[0];
-
-		for (const link of docLinks) {
-			if (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)) {
-				return this.#getDefinitionOfRef(link.ref.text, docLinks);
-			}
-			if (rangeContains(link.source.hrefRange, position)) {
-				return this.#getDefinitionOfLink(link, docLinks, token);
-			}
-		}
-
-		return undefined;
-	}
-
-	async #getDefinitionOfLink(sourceLink: MdLink, allLinksInFile: readonly MdLink[], token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
-		if (sourceLink.href.kind === HrefKind.Reference) {
-			return this.#getDefinitionOfRef(sourceLink.href.ref, allLinksInFile);
-		}
-
-		if (sourceLink.href.kind === HrefKind.External || !sourceLink.href.fragment) {
+	async #getDefinitionOfLink(sourceLink: MdLink, token: lsp.CancellationToken): Promise<lsp.Definition | undefined> {
+		if (sourceLink.href.kind !== HrefKind.Internal || !sourceLink.href.fragment) {
 			return undefined;
 		}
 
@@ -73,13 +60,7 @@ export class MdDefinitionProvider {
 			return undefined;
 		}
 
-		const toc = await this.#tocProvider.get(resolvedResource);
-		return toc?.lookupByFragment(sourceLink.href.fragment)?.declarationLocation;
-	}
-
-	#getDefinitionOfRef(ref: string, allLinksInFile: readonly MdLink[]) {
-		const allDefinitions = new LinkDefinitionSet(allLinksInFile);
-		const def = allDefinitions.lookup(ref);
-		return def ? { range: def.source.range, uri: def.source.resource.toString() } : undefined;
+		const toc = await this.#tocProvider.getForLink(resolvedResource, token);
+		return toc?.lookByLink({ fragment: sourceLink.href.fragment, isAngleBracketLink: sourceLink.source.isAngleBracketLink })?.declarationLocation;
 	}
 }

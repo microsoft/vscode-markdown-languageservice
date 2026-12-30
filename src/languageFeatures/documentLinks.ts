@@ -68,13 +68,14 @@ function createMdLink(
 	const rawLink = document.getText().slice(target.hrefStart, target.hrefEnd);
 	const isAngleBracketLink = rawLink.startsWith('<');
 	const link = isAngleBracketLink ? rawLink.slice(1, -1) : rawLink;
-	if (!link) {
+	const destination = link.trim();
+	if (!destination) {
 		return;
 	}
 
 	let linkTarget: ExternalHref | InternalHref | undefined;
 	try {
-		linkTarget = createHref(getDocUri(document), link.trim(), workspace);
+		linkTarget = createHref(getDocUri(document), destination, workspace);
 	} catch {
 		return undefined;
 	}

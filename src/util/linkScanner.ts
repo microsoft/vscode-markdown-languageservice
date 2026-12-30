@@ -296,6 +296,20 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 	let lastBracket = -1;
 	let pendingReference: Label | undefined;
 	let pos = 0;
+
+	function skipInline(end: number) {
+		// A bracket inside code or HTML cannot close the second label. If that label
+		// never closes, the first can still be a shortcut.
+		const previous = stack.at(-1)?.alternativeOf;
+		if (previous?.reference && previous.referenceEnd && previous.referenceEnd <= end) {
+			previous.referenceEnd = undefined;
+			const shortcut = readReference(text, previous.start + (previous.image ? 2 : 1), previous.close);
+			previous.reference = shortcut && hasDefinition(shortcut.text) ? shortcut : undefined;
+			previous.unresolved = !previous.reference;
+		}
+		pos = end;
+	}
+
 	while (pos < text.length) {
 		const next = stack.length ? delimiter : opener;
 		next.lastIndex = pos;
@@ -325,7 +339,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 			}
 			const end = ends?.at(-1);
 			if (end && !crossesBlock(start, end)) {
-				pos = end;
+				skipInline(end);
 				ranges.push(lsp.Range.create(document.positionAt(start), document.positionAt(pos)));
 			}
 			continue;
@@ -335,7 +349,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 				++autoLinkIndex;
 			}
 			if (autoLinks[autoLinkIndex]?.start === start) {
-				pos = autoLinks[autoLinkIndex++].end;
+				skipInline(autoLinks[autoLinkIndex++].end);
 				continue;
 			}
 			if (htmlIndex === html.length) {
@@ -355,15 +369,16 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 				continue;
 			}
 			++htmlIndex;
-			pos = start + lines[0].length;
+			let tagEnd = start + lines[0].length;
 			if (lines.length > 1) {
 				const last = lines[lines.length - 1];
 				const lineStart = document.offsetAt({ line: position.line + lines.length - 1, character: 0 });
 				const end = text.indexOf(last, lineStart);
 				if (end >= 0 && document.positionAt(end).line < tag.map[1]) {
-					pos = end + last.length;
+					tagEnd = end + last.length;
 				}
 			}
+			skipInline(tagEnd);
 			if (lines[0].startsWith('<!--')) {
 				ranges.push(lsp.Range.create(position, document.positionAt(pos)));
 			}
@@ -380,6 +395,9 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 		}
 
 		const label = stack.pop()!;
+		if (label.alternativeOf && !label.alternativeOf.referenceEnd) {
+			label.alternativeOf.invalidated = true;
+		}
 		const open = label.start + (label.image ? 1 : 0);
 		if (text[pos] === '(') {
 			const target = scanTarget(text, pos);
@@ -401,13 +419,13 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 			const end = collapsed ? pos + 2 : scanDelimited(text, pos);
 			if (end !== -1 && (collapsed || !crossesBlock(pos, end))) {
 				label.referenceEnd = end;
-				if (!collapsed && (label.image || label.alternativeOf || start > open + 1)) {
-					label.reference = readReference(text, pos + 1, end - 1);
+				const ref = collapsed ? undefined : readReference(text, pos + 1, end - 1);
+				if (ref && (label.image || label.alternativeOf || start > open + 1 || hasDefinition(ref.text))) {
+					label.reference = ref;
 				}
-				// An unresolved second label can start another link or open a code span.
-				const ref = label.reference?.text;
+				// Scan ambiguous labels in source order, even if the tentative key is defined.
 				if (text[end] === '(' || text[end] === '[' || label.alternativeOf || (!label.image && open !== lastBracket)
-					|| (ref?.includes('`') && !hasDefinition(ref))) {
+					|| (ref && /[`<]/.test(ref.text))) {
 					pendingReference = label;
 				} else {
 					pos = end;

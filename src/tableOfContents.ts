@@ -276,14 +276,32 @@ export class TableOfContents {
 		}
 
 		const docUri = getDocUri(document);
-		const noLinkRanges = text.includes('`') || text.includes('<!--')
-			? scanLinks(document, tokens).noLinkRanges
-			: NoLinkRanges.fromBlocks(tokens);
+		const noLinkRanges = TableOfContents.#getHtmlIdExclusions(document, tokens, text);
 
 		const entries: TocHtmlIdEntry[] = [];
 		this.#collectHtmlIdEntries(tree, document, parser, docUri, noLinkRanges, entries);
 
 		return entries;
+	}
+
+	static #getHtmlIdExclusions(document: ITextDocument, tokens: readonly Token[], text: string): NoLinkRanges {
+		if (!text.includes('[') && !text.includes('`') && !text.includes('<!--')) {
+			return NoLinkRanges.fromBlocks(tokens);
+		}
+		const { noLinkRanges, definitions, labels, hasDefinition } = scanLinks(document, tokens);
+		const hidden = definitions.filter(def => !def.isInParagraph).map(def => def.range);
+		for (const label of labels) {
+			if (label.invalidated) {
+				continue;
+			}
+			// Tags in visible labels are HTML. Destinations, titles and resolved reference keys are not.
+			if (label.target) {
+				hidden.push(lsp.Range.create(document.positionAt(label.target.start), document.positionAt(label.target.end)));
+			} else if (label.referenceEnd && label.reference && label.reference.offset > label.close && hasDefinition(label.reference.text)) {
+				hidden.push(lsp.Range.create(document.positionAt(label.close + 1), document.positionAt(label.referenceEnd)));
+			}
+		}
+		return noLinkRanges.concatInline(hidden);
 	}
 
 	static #collectHtmlIdEntries(node: HTMLElement, document: ITextDocument, parser: IMdParser, docUri: URI, noLinkRanges: NoLinkRanges, entries: TocHtmlIdEntry[]): void {
@@ -370,7 +388,7 @@ export class TableOfContents {
 	}
 
 	public lookByLink(link: { readonly isAngleBracketLink: boolean; readonly fragment: string; }): TocEntry | undefined {
-		return parseLocationInfoFromFragment(link.fragment) ? undefined : this.lookupBySlug(this.#getLinkSlug(link.fragment, link.isAngleBracketLink));
+		return !link.fragment || parseLocationInfoFromFragment(link.fragment) ? undefined : this.lookupBySlug(this.#getLinkSlug(link.fragment, link.isAngleBracketLink));
 	}
 }
 

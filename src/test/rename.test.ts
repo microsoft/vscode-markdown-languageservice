@@ -234,6 +234,44 @@ suite('Rename', () => {
 			assert.strictEqual(doc.previewEdits(change.edits), doc.getText().replaceAll('anchor', 'next'));
 		}));
 
+		test('Rename should not expand a label matching a definition inside a paragraph', withStore(async (store) => {
+			const label = '[Title <span id="anchor"></span>]';
+			for (const suffix of ['', '[]']) {
+				const tail = joinLines('', '', 'Paragraph', `${label}: dest.md`, '', '[jump](#anchor)');
+				const doc = new InMemoryDocument(workspacePath('doc.md'), label + suffix + tail);
+				const workspace = store.add(new InMemoryWorkspace([doc]));
+				const change = (await getRenameEdits(store, doc, doc.positionAt(doc.getText().indexOf('anchor')), 'Next', workspace))?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), label.replace('anchor', 'next') + suffix + tail.replace('#anchor', '#next'));
+			}
+		}));
+
+		test('Rename should ignore HTML ids in inline and definition titles', withStore(async (store) => {
+			const title = `'<span id="foo.bar"></span>'`;
+			const links = joinLines(`[title](x ${title})`, '', `[key]: x ${title}`);
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# FooBar', '', links, '', '[jump](<#foo.bar>)'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+			const pos = doc.positionAt(doc.getText().lastIndexOf('foo.bar'));
+			const jump = (await service.getDocumentLinks(doc, noopToken)).find(link => doc.getText(link.range) === '#foo.bar');
+			assert.ok(jump);
+			assert.ok((await service.resolveDocumentLink(jump, noopToken))?.target?.endsWith('#L1,1'));
+			const change = (await service.getRenameEdit(doc, pos, 'Next', noopToken))?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines('# Next', '', links, '', '[jump](<#next>)'));
+		}));
+
+		test('Rename should treat HTML in a full reference key as part of the key', withStore(async (store) => {
+			const key = '<span id="anchor"></span>';
+			const doc = new InMemoryDocument(workspacePath('doc.md'), `[text][${key}]\n\n[${key}]: dest.md`);
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const pos = doc.positionAt(doc.getText().indexOf('anchor'));
+			assert.strictEqual((await prepareRename(store, doc, pos, workspace))?.placeholder, key);
+			const change = (await getRenameEdits(store, doc, pos, 'Next', workspace))?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), '[text][Next]\n\n[Next]: dest.md');
+		}));
+
 		test('Rename should distinguish escaped tags in a heading from raw HTML', withStore(async (store) => {
 			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# \\<span id="anchor">', '', '<div>', '\\<span id="raw"></span>', '</div>'));
 			const workspace = store.add(new InMemoryWorkspace([doc]));
@@ -966,6 +1004,18 @@ suite('Rename', () => {
 			const change = (await getRenameEdits(store, doc, lsp.Position.create(3, 1), 'Manual', workspace))?.documentChanges?.[0];
 			assert.ok(lsp.TextDocumentEdit.is(change));
 			assert.strictEqual(doc.previewEdits(change.edits), joinLines('- [x][Manual]', '  ===', '', '[Manual]: guide.md'));
+		}));
+
+		test('Reference rename should reject a different existing normalized key in either definition order', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'[New Label]: /wrong', '[old]: /right', '', '# [old]', '', '[also][New Label]',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			for (const line of [1, 3]) {
+				assert.strictEqual(await getRenameEdits(store, doc, lsp.Position.create(line, 3), 'new  label', workspace), undefined);
+			}
+			assert.strictEqual(await getRenameEdits(store, doc, lsp.Position.create(0, 2), 'old', workspace), undefined);
+			assert.ok(await getRenameEdits(store, doc, lsp.Position.create(0, 2), 'new  label', workspace));
 		}));
 
 		test('Reference rename should not redirect linked ids or convert anchors into line links', withStore(async (store) => {

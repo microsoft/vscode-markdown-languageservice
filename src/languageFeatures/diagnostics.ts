@@ -8,7 +8,7 @@ import picomatch from 'picomatch';
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
-import { MdTableOfContentsProvider } from '../tableOfContents.js';
+import { MdTableOfContentsProvider, TableOfContents } from '../tableOfContents.js';
 import { HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink.js';
 import { modifyRange } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
@@ -222,35 +222,28 @@ export class DiagnosticComputer {
 			return [];
 		}
 
-		const toc = await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: true });
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
+		let toc: TableOfContents | undefined;
 		const diagnostics: lsp.Diagnostic[] = [];
 		for (const link of links) {
-			if (link.href.kind === HrefKind.Internal
-				&& link.source.hrefText.startsWith('#')
-				&& isSameResource(link.href.path, getDocUri(doc))
-				&& link.href.fragment
-				&& !toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.href.fragment })
+			if (link.href.kind !== HrefKind.Internal || !link.href.fragment
+				|| !link.source.hrefText.startsWith('#') || !isSameResource(link.href.path, getDocUri(doc))
+				|| parseLocationInfoFromFragment(link.href.fragment) || ignorePath(link.source.hrefText)
 			) {
-				// Don't validate line number links
-				if (parseLocationInfoFromFragment(link.href.fragment)) {
-					continue;
-				}
+				continue;
+			}
 
-				if (!ignorePath(link.source.hrefText)) {
-					diagnostics.push({
-						code: DiagnosticCode.link_noSuchHeaderInOwnFile,
-						message: l10n.t('No header found: \'{0}\'', link.href.fragment),
-						range: link.source.hrefRange,
-						severity,
-						data: {
-							hrefText: link.source.hrefText
-						}
-					});
-				}
+			toc ??= await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: true });
+			if (token.isCancellationRequested) {
+				return [];
+			}
+			if (!toc.lookByLink({ isAngleBracketLink: link.source.isAngleBracketLink, fragment: link.href.fragment })) {
+				diagnostics.push({
+					code: DiagnosticCode.link_noSuchHeaderInOwnFile,
+					message: l10n.t('No header found: \'{0}\'', link.href.fragment),
+					range: link.source.hrefRange,
+					severity,
+					data: { hrefText: link.source.hrefText }
+				});
 			}
 		}
 

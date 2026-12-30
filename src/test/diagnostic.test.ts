@@ -827,6 +827,15 @@ suite('Diagnostic Manager', () => {
 
 suite('Diagnostic Computer — HTML id anchors', () => {
 
+	test('Should skip sibling cells without local fragments to validate', withStore(async (store) => {
+		const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+		const sibling = new InMemoryDocument(uri.with({ fragment: 'one' }), '# Target');
+		const doc = new InMemoryDocument(uri.with({ fragment: 'two' }), '[top](#) [line](#L3) [web](https://example.com)');
+		const workspace = store.add(new InMemoryNotebookWorkspace([doc, sibling]));
+		workspace.getContainingDocument = () => assert.fail('Unexpected notebook lookup');
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), []);
+	}));
+
 	test('Should validate fragment links against headings and HTML ids in sibling cells', withStore(async (store) => {
 		const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
 		const first = new InMemoryDocument(uri.with({ fragment: 'one' }), joinLines('# Target', '', '<span id="anchor"></span>'));

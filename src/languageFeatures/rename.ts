@@ -472,9 +472,20 @@ export class MdRenameProvider {
 		return builder.getEdit();
 	}
 
-	#renameReferenceLinks(document: ITextDocument, allRefsInfo: MdReferencesResponse, newName: string, token: lsp.CancellationToken) {
-		const edits: lsp.TextEdit[] = [];
+	async #renameReferenceLinks(document: ITextDocument, allRefsInfo: MdReferencesResponse, newName: string, token: lsp.CancellationToken) {
+		const definition = allRefsInfo.references.find(ref => ref.isDefinition);
+		if (definition?.kind === MdReferenceKind.Link && definition.link.kind === MdLinkKind.Definition && !definition.link.isInParagraph) {
+			const existing = await this.#referencesProvider.getBlockDefinition(document, newName);
+			if (token.isCancellationRequested) {
+				return;
+			}
+			if (existing && existing !== definition.link) {
+				this.#logger.log(LogLevel.Debug, 'RenameProvider: reference label already defined', { document: document.uri });
+				return;
+			}
+		}
 
+		const edits: lsp.TextEdit[] = [];
 		for (const ref of allRefsInfo.references) {
 			if (ref.kind !== MdReferenceKind.Link) {
 				continue;

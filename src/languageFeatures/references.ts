@@ -128,6 +128,12 @@ export class MdReferencesProvider extends Disposable {
 		return this.#getAnchorReferences(document, targets, entry, token);
 	}
 
+	async getBlockDefinition(document: ITextDocument, label: string) {
+		const [links] = await this.#linkCache.getForDocs([document]);
+		const definition = new LinkDefinitionSet(links).lookup(label);
+		return definition?.isInParagraph ? undefined : definition;
+	}
+
 	async #getAnchorReferences(document: ITextDocument, toc: TableOfContents, entry: TocEntry, token: lsp.CancellationToken, trigger?: MdLink): Promise<MdReference[]> {
 		const location = entry.declarationLocation;
 		let declaration: MdHeaderReference | MdHtmlIdReference;
@@ -136,7 +142,7 @@ export class MdReferencesProvider extends Disposable {
 		} else {
 			const [links] = await this.#linkCache.getForDocs([document]);
 			const link = findLinkAtPosition(links, location.range.start);
-			const containingLink = link?.href.kind === HrefKind.Reference && new LinkDefinitionSet(links).lookup(link.href.ref) ? link : undefined;
+			const containingLink = link?.href.kind === HrefKind.Reference && await this.getBlockDefinition(document, link.href.ref) ? link : undefined;
 			declaration = { kind: MdReferenceKind.HtmlId, isTriggerLocation: !trigger, isDefinition: true, location, htmlId: entry, containingLink };
 		}
 		if (toc.lookupBySlug(entry.slug) !== entry) {

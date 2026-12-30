@@ -50,6 +50,15 @@ suite('Document highlights', () => {
 		assert.deepStrictEqual(paths.map(h => h.range.start.line), [0, 2]);
 	}));
 
+	test('Should keep top-of-file links separate from headings with an empty slug', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '#\n\n[top](#)');
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const pos of [lsp.Position.create(0, 0), lsp.Position.create(2, 7)]) {
+			const highlights = await getDocumentHighlights(store, doc, pos, workspace);
+			assert.deepStrictEqual(highlights.map(h => h.range.start.line), [pos.line]);
+		}
+	}));
+
 	test('Should distinguish line jumps from similarly named heading links', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# L.3', '', '[heading](<#L.3>)', '[line](#L3)', '[again](#L3)'));
 		const workspace = store.add(new InMemoryWorkspace([doc]));

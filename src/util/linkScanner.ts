@@ -408,7 +408,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 				continue;
 			}
 			const shortcut = readReference(text, open + 1, start);
-			if (!shortcut || shortcut.text.includes('\n')) {
+			if (!shortcut || (!label.referenceEnd && shortcut.text.includes('\n'))) {
 				continue;
 			}
 			label.reference = shortcut;

@@ -200,12 +200,13 @@ export class MdLinkComputer {
 		this.#workspace = workspace;
 	}
 
-	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken, nestedAttributes?: number[]): Promise<MdLink[]> {
+	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken, metadata?: LinkMetadata): Promise<MdLink[]> {
 		const tokens = await this.#tokenizer.tokenize(document);
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
+		const nestedAttributes = metadata?.nestedAttributes;
 		const { labels, autoLinks: autoLinkRanges, noLinkRanges: codeRanges, blockStarts } = scanLinks(document, tokens);
 		const { definitions, noLinkRanges, hasDefinition } = this.#getLinkDefinitions(document, tokens, codeRanges, blockStarts, labels);
 		const offsets: number[] | undefined = nestedAttributes && (labels.length || autoLinkRanges.length) ? [] : undefined;
@@ -213,6 +214,9 @@ export class MdLinkComputer {
 		const attributes = htmlLinks.map(link => link.source.hrefRange);
 		const markdownRanges = noLinkRanges.concatInline(attributes);
 		resolveLinkLabels(labels, hasDefinition);
+		if (metadata) {
+			metadata.hasBlockDefinition = hasDefinition;
+		}
 		const { inlineLinks, references } = this.#getMarkdownLinks(document, labels, markdownRanges);
 		const links = inlineLinks.concat(references);
 		let autoLinks: MdLink[] = [];
@@ -374,15 +378,8 @@ export class MdLinkComputer {
 	#getLinkDefinitions(document: ITextDocument, tokens: readonly Token[], codeRanges: NoLinkRanges, blockStarts: ReadonlySet<number>, labels: readonly Label[]) {
 		const text = document.getText();
 		let definitions: MdLinkDefinition[] = [];
-		let blocks: LinkDefinitionSet | undefined;
-		// Loose paragraph definitions are navigable but do not resolve Markdown references.
-		const hasDefinition = (ref: string) => {
-			if (!definitions.length) {
-				return false;
-			}
-			blocks ??= new LinkDefinitionSet(definitions.filter(def => !def.isInParagraph));
-			return !!blocks.lookup(ref);
-		};
+		let blocks: ReferenceLinkMap<boolean> | undefined;
+		const hasDefinition = (ref: string) => blocks?.has(ref) ?? false;
 		if (!text.includes(']:')) {
 			return { definitions, noLinkRanges: codeRanges, hasDefinition };
 		}
@@ -455,19 +452,22 @@ export class MdLinkComputer {
 					continue;
 				}
 			}
-			const target = createHref(docUri, linkText, this.#workspace);
-			if (!target) {
-				continue;
-			}
-
-			const refStart = translatePosition(linkStart, { characterDelta: label[0].indexOf('[') + 1 });
-			const refRange: lsp.Range = { start: refStart, end: translatePosition(refStart, { characterDelta: reference.length }) };
 			lastDefinitionLine = titleRange?.end.line ?? hrefEnd.line;
 			const linkEnd = lsp.Position.create(lastDefinitionLine, getLine(document, lastDefinitionLine).length);
 			const range = lsp.Range.create(linkStart, linkEnd);
 			if (!isInParagraph) {
+				// A block definition matches references even when its destination needs a workspace folder.
+				blocks ??= new ReferenceLinkMap();
+				blocks.set(reference, true);
 				excluded.push(range);
 			}
+
+			const target = createHref(docUri, linkText, this.#workspace);
+			if (!target) {
+				continue;
+			}
+			const refStart = translatePosition(linkStart, { characterDelta: label[0].indexOf('[') + 1 });
+			const refRange: lsp.Range = { start: refStart, end: translatePosition(refStart, { characterDelta: reference.length }) };
 			definitions.push({
 				kind: MdLinkKind.Definition,
 				isInParagraph,
@@ -579,11 +579,17 @@ function linkOverlapChecker(document: ITextDocument, links: readonly MdLink[]) {
 	};
 }
 
+interface LinkMetadata {
+	readonly nestedAttributes: number[];
+	hasBlockDefinition?: (ref: string) => boolean;
+}
+
 export interface MdDocumentLinksInfo {
 	readonly links: readonly MdLink[];
 	/** Start/end offset pairs in source order, only for HTML values overlapping Markdown links. */
 	readonly nestedAttributes: readonly number[];
 	readonly definitions: LinkDefinitionSet;
+	readonly hasDefinition: (ref: string) => boolean;
 }
 
 /**
@@ -624,12 +630,14 @@ export class MdLinkProvider extends Disposable {
 	public async getLinksWithoutCaching(doc: ITextDocument, token: lsp.CancellationToken): Promise<MdDocumentLinksInfo> {
 		this.#logger.log(LogLevel.Debug, 'LinkProvider.compute', { document: doc.uri, version: doc.version });
 
-		const nestedAttributes: number[] = [];
-		const links = await this.#linkComputer.getAllLinks(doc, token, nestedAttributes);
+		const metadata: LinkMetadata = { nestedAttributes: [] };
+		const links = await this.#linkComputer.getAllLinks(doc, token, metadata);
+		const definitions = new LinkDefinitionSet(links);
 		return {
 			links,
-			nestedAttributes,
-			definitions: new LinkDefinitionSet(links),
+			nestedAttributes: metadata.nestedAttributes,
+			definitions,
+			hasDefinition: ref => !!definitions.lookup(ref) || !!metadata.hasBlockDefinition?.(ref),
 		};
 	}
 

@@ -330,6 +330,19 @@ suite('Extract link definition code action', () => {
 		}
 	}));
 
+	test('Extract should respect a block definition without workspace folders', withStore(async (store) => {
+		const text = joinLines('[a][ID](one.md) [b](two.md)', '', '[id]: /target.md');
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const links = await service.getDocumentLinks(doc, noopToken);
+		assert.deepStrictEqual(links.map(link => doc.getText(link.range)), ['two.md']);
+
+		const pos = doc.positionAt(text.indexOf('one.md'));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(pos, pos), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		assertActiveActionCount(actions, 0);
+	}));
+
 	test('Extract should protect unresolved HTML attributes without workspace folders', withStore(async (store) => {
 		const text = '[<img src="/cat.png">](page.md)';
 		const doc = new InMemoryDocument(workspacePath('test.md'), text);

@@ -5,6 +5,7 @@
 - Preserve heading text when renaming reference links. Update affected anchors and cancel edits that would remove a heading or leave an empty link target.
 - Recognize nested Markdown link labels and balanced destinations, and ignore link syntax inside HTML comments and code spans.
 - Keep HTML attributes intact when extracting Markdown links to reference definitions.
+- Preserve definitions used by multiline collapsed links and images, and recognize reference syntax even without a workspace folder.
 - Fix Markdown references and rename targeting the wrong HTML attribute, and recognize unquoted HTML ids.
 - Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
 - Preserve fragments such as `#page=3` in Markdown file links without overwriting fragments that identify embedded documents.

@@ -135,36 +135,29 @@ function readReference(text: string, start: number, end: number) {
 	return match ? { text: match[0], offset: start + match.index } : undefined;
 }
 
-/** Resolve ambiguous labels before deciding which surrounding links can render. */
-export function resolveLinkLabels(labels: readonly Label[], hasDefinition: (ref: string) => boolean) {
-	function resolves(label: Label): boolean {
-		return label.reference ? hasDefinition(label.reference.text) : !!label.target;
+// Resolve at the closing bracket, before skipping any destination. A discarded
+// candidate's parentheses, backticks and brackets are still ordinary Markdown.
+function resolveLabel(label: Label, hasDefinition: (ref: string) => boolean) {
+	if (label.invalidated) {
+		return;
 	}
-
-	for (const label of labels) {
-		if (label.close < 0) {
-			continue;
+	const previous = label.alternativeOf;
+	if (previous && !previous.invalidated) {
+		// Prefer the leftmost resolved pair. If neither resolves, keep the original diagnostic.
+		if ((previous.reference && hasDefinition(previous.reference.text)) || (label.reference && !hasDefinition(label.reference.text))) {
+			label.invalidated = true;
+			return;
 		}
-		const previous = label.alternativeOf;
-		if (previous && !previous.invalidated) {
-			// Prefer the leftmost resolved pair. If neither resolves, keep the original diagnostic.
-			if (resolves(previous) || !resolves(label)) {
-				label.invalidated = true;
-				continue;
-			}
-			previous.invalidated = true;
-		}
-		if (!label.requiresDefinition && (!label.parent || label.image)) {
-			continue;
-		}
-		if (!resolves(label)) {
-			label.unresolved = true;
-			continue;
-		}
-		if (label.image) {
-			continue;
-		}
-		// A rendered link prevents a surrounding link, but not a surrounding image.
+		previous.invalidated = true;
+	}
+	if (!label.requiresDefinition && (!label.parent || label.image)) {
+		return;
+	}
+	if (label.reference && !hasDefinition(label.reference.text)) {
+		label.unresolved = true;
+		return;
+	}
+	if (!label.image) {
 		for (let parent = label.parent; parent && !parent.image && !parent.invalidated; parent = parent.parent) {
 			parent.invalidated = true;
 		}
@@ -194,13 +187,13 @@ function findAutoLinks(document: ITextDocument, blocks: NoLinkRanges): AutoLink[
 
 interface InlineHtml {
 	readonly map: readonly number[];
-	readonly content: string;
+	readonly lines: readonly string[];
 }
 
 function collectHtml(tokens: readonly Token[], map: readonly number[], html: InlineHtml[]) {
 	for (const token of tokens) {
 		if (token.type === 'html_inline') {
-			html.push({ map, content: token.content });
+			html.push({ map, lines: token.content.split('\n') });
 		} else if (token.children) {
 			collectHtml(token.children, map, html);
 		}
@@ -231,23 +224,32 @@ function indexBackticks(text: string, start: number): Map<number, number[]> {
 	return runs;
 }
 
-/** Consume code, HTML and destinations in source order so their contents cannot open new constructs. */
-export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
-	const text = document.getText();
-	const blocks = NoLinkRanges.fromBlocks(tokens);
+export function getLinkBlocks(tokens: readonly Token[]) {
 	const blockStarts = new Set<number>();
+	for (const token of tokens) {
+		if (token.map) {
+			blockStarts.add(token.map[0]);
+			// Definitions may follow an inline block without emitting a token of their own.
+			if (token.type === 'inline') {
+				blockStarts.add(token.map[1]);
+			}
+		}
+	}
+	return { ranges: NoLinkRanges.fromBlocks(tokens), blockStarts };
+}
+
+/** Consume code, HTML and destinations in source order so their contents cannot open new constructs. */
+export function scanLinks(document: ITextDocument, tokens: readonly Token[], { ranges: blocks, blockStarts } = getLinkBlocks(tokens), hasDefinition: (ref: string) => boolean = () => false) {
+	const text = document.getText();
 	const labels: Label[] = [];
 	const autoLinks = findAutoLinks(document, blocks);
 	if (!text.includes('[') && !text.includes('`') && !text.includes('<!--')) {
-		return { labels, autoLinks, noLinkRanges: blocks, blockStarts };
+		return { labels, autoLinks, noLinkRanges: blocks };
 	}
 
 	const html: InlineHtml[] = [];
 	let row: number[] | null = null;
 	for (const token of tokens) {
-		if (token.map) {
-			blockStarts.add(token.map[0]);
-		}
 		// Table cells share their row's line map.
 		if (token.type === 'tr_open') {
 			row = token.map;
@@ -337,7 +339,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 				continue;
 			}
 			// Markdown strips blockquote/list prefixes and normalizes CRLF on continuation lines.
-			const lines = tag.content.split('\n');
+			const { lines } = tag;
 			if (!text.startsWith(lines[0], start)) {
 				continue;
 			}
@@ -351,7 +353,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 					pos = end + last.length;
 				}
 			}
-			if (tag.content.startsWith('<!--')) {
+			if (lines[0].startsWith('<!--')) {
 				ranges.push(lsp.Range.create(position, document.positionAt(pos)));
 			}
 			continue;
@@ -373,7 +375,10 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 			if (target && !crossesBlock(pos, target.end)) {
 				label.close = start;
 				label.target = target;
-				pos = target.end;
+				resolveLabel(label, hasDefinition);
+				if (!label.invalidated) {
+					pos = target.end;
+				}
 				continue;
 			}
 			// An interrupted destination can still leave a defined shortcut before the '('.
@@ -388,8 +393,10 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 				if (!collapsed && (label.image || label.alternativeOf || start > open + 1)) {
 					label.reference = readReference(text, pos + 1, end - 1);
 				}
-				// A second label can start another link or survive as a shortcut after a nested link.
-				if (text[end] === '(' || text[end] === '[' || label.alternativeOf || (!label.image && open !== lastBracket)) {
+				// An unresolved second label can start another link or open a code span.
+				const ref = label.reference?.text;
+				if (text[end] === '(' || text[end] === '[' || label.alternativeOf || (!label.image && open !== lastBracket)
+					|| (ref?.includes('`') && !hasDefinition(ref))) {
 					pendingReference = label;
 				} else {
 					pos = end;
@@ -397,7 +404,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 			}
 		}
 		if (!label.reference) {
-			if (open !== lastBracket || text[open + 1] === '!' || /(?<!\\)[\[\]]/.test(text.slice(open + 1, start))) {
+			if (open !== lastBracket || (!label.referenceEnd && text[open + 1] === '!') || /(?<!\\)[\[\]]/.test(text.slice(open + 1, start))) {
 				continue;
 			}
 			const shortcut = readReference(text, open + 1, start);
@@ -407,6 +414,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 			label.reference = shortcut;
 		}
 		label.close = start;
+		resolveLabel(label, hasDefinition);
 	}
-	return { labels, autoLinks, noLinkRanges: blocks.concatInline(ranges), blockStarts };
+	return { labels, autoLinks, noLinkRanges: blocks.concatInline(ranges) };
 }

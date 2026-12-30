@@ -343,6 +343,32 @@ suite('Extract link definition code action', () => {
 		assertActiveActionCount(actions, 0);
 	}));
 
+	test('Extract should reserve unresolved labels without workspace folders', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[a](one.md)', '', '[def]: /target.md'));
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(0, 4, 0, 4), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[a][def2]', '', '[def]: /target.md', '', '[def2]: one.md'));
+	}));
+
+	test('Extract should preserve code containing a closing reference bracket', withStore(async (store) => {
+		const code = '[foo][`foo] [fake](x)`]';
+		const doc = new InMemoryDocument(workspacePath('test.md'), `[a](x) ${code}`);
+		const actions = await getActions(store, doc, lsp.Position.create(0, 4));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(`[a][def] ${code}`, '', '[def]: x'));
+	}));
+
+	test('Extracted destinations with Unicode spaces should still resolve', withStore(async (store) => {
+		for (const href of ['https://example.org/a\u00a0b', '/url\u00a0"title"']) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[a](${href})`);
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+			const actions = await service.getCodeActions(doc, lsp.Range.create(0, 4, 0, 4), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+			workspace.updateDocument(doc.replaceContents(applyActionEdit(doc, actions[0])));
+			assert.deepStrictEqual((await service.getDocumentLinks(doc, noopToken)).map(link => doc.getText(link.range)), ['def', href]);
+		}
+	}));
+
 	test('Extract should protect unresolved HTML attributes without workspace folders', withStore(async (store) => {
 		const text = '[<img src="/cat.png">](page.md)';
 		const doc = new InMemoryDocument(workspacePath('test.md'), text);
@@ -375,6 +401,7 @@ suite('Extract link definition code action', () => {
 		for (const [html, href] of [
 			['text <img src=other.png> <img src=[x](cat.png)> <img src="[x](cat.png)">', 'cat.png'],
 			['text <a href=<https://example.com>>link</a>', 'https://example.com'],
+			['text <img alt="<https://example.com>"> <i title="<https://example.com>">', 'https://example.com'],
 		]) {
 			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(html, `[outside](${href})`));
 			assertActiveActionCount(await getActions(store, doc, doc.positionAt(html.indexOf(href))), 0);

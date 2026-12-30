@@ -17,7 +17,7 @@ import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
 import { findHtmlFragmentSeparator, getHtmlLinkAttributes } from '../util/html.js';
-import { AutoLink, InlineTarget, isEscaped, Label, resolveLinkLabels, scanLinks } from '../util/linkScanner.js';
+import { AutoLink, getLinkBlocks, InlineTarget, isEscaped, Label, scanLinks } from '../util/linkScanner.js';
 import { hasExternalScheme, resolveInternalDocumentLink } from '../util/mdLinks.js';
 import { NoLinkRanges } from '../util/noLinkRanges.js';
 import { parseLocationInfoFromFragment } from '../util/path.js';
@@ -74,7 +74,7 @@ function createMdLink(
 
 	let linkTarget: ExternalHref | InternalHref | undefined;
 	try {
-		linkTarget = createHref(getDocUri(document), link, workspace);
+		linkTarget = createHref(getDocUri(document), link.trim(), workspace);
 	} catch {
 		return undefined;
 	}
@@ -207,13 +207,14 @@ export class MdLinkComputer {
 		}
 
 		const nestedAttributes = metadata?.nestedAttributes;
-		const { labels, autoLinks: autoLinkRanges, noLinkRanges: codeRanges, blockStarts } = scanLinks(document, tokens);
-		const { definitions, noLinkRanges, hasDefinition } = this.#getLinkDefinitions(document, tokens, codeRanges, blockStarts);
+		const blocks = getLinkBlocks(tokens);
+		const { definitions, excluded, hasDefinition } = this.#getLinkDefinitions(document, tokens, blocks.ranges, blocks.blockStarts);
+		const { labels, autoLinks: autoLinkRanges, noLinkRanges: codeRanges } = scanLinks(document, tokens, blocks, hasDefinition);
+		const noLinkRanges = codeRanges.concatInline(excluded);
 		const offsets: number[] | undefined = nestedAttributes && (labels.length || autoLinkRanges.length) ? [] : undefined;
 		const htmlLinks = document.getText().includes('<') ? this.#getHtmlLinks(document, noLinkRanges, offsets) : [];
 		const attributes = htmlLinks.map(link => link.source.hrefRange);
 		const markdownRanges = noLinkRanges.concatInline(attributes);
-		resolveLinkLabels(labels, hasDefinition);
 		if (metadata) {
 			metadata.hasBlockDefinition = hasDefinition;
 		}
@@ -245,6 +246,9 @@ export class MdLinkComputer {
 		let linkIndex = 0;
 		for (const def of definitions) {
 			if (def.isInParagraph) {
+				if (codeRanges.contains(def.source.range.start)) {
+					continue;
+				}
 				while (linkIndex < renderedRanges.length && isBefore(renderedRanges[linkIndex].end, def.source.range.start)) {
 					++linkIndex;
 				}
@@ -343,7 +347,7 @@ export class MdLinkComputer {
 			if (ref.startsWith('^') && text[close + 1] === ':') {
 				return;
 			}
-			if (/^x$/i.test(ref) && /^\s*[-*+]\s*$/.test(text.slice(start - linkStart.character, start))) {
+			if (open === start && /^x$/i.test(ref) && /^\s*[-*+]\s*$/.test(text.slice(start - linkStart.character, start))) {
 				return;
 			}
 		}
@@ -376,11 +380,11 @@ export class MdLinkComputer {
 		let definitions: MdLinkDefinition[] = [];
 		let blocks: ReferenceLinkMap<boolean> | undefined;
 		const hasDefinition = (ref: string) => blocks?.has(ref) ?? false;
+		const excluded: lsp.Range[] = [];
 		if (!text.includes(']:')) {
-			return { definitions, noLinkRanges: codeRanges, hasDefinition };
+			return { definitions, excluded, hasDefinition };
 		}
 		const docUri = getDocUri(document);
-		const excluded: lsp.Range[] = [];
 		const paragraphLabels: { text: string; range: lsp.Range }[] = [];
 		const renderedBlocks: { start: number; end: number; type: string }[] = [];
 		for (const token of tokens) {
@@ -389,7 +393,9 @@ export class MdLinkComputer {
 			}
 		}
 		let block = 0;
-		const destinationPattern = /[\t \u00a0]*(?:\r?\n([\t >\u00a0]*))?([^\s<]\S*|<(?:\\[^\r\n]|[^<>\\\r\n])*>)/y;
+		// As in inline destinations, Unicode spaces inside a URL are not title separators.
+		// eslint-disable-next-line no-control-regex
+		const destinationPattern = /[\t \u00a0]*(?:\r?\n([\t >\u00a0]*))?([^\x00-\x20\x7f<][^\x00-\x20\x7f]*|<(?:\\[^\r\n]|[^<>\\\r\n])*>)/y;
 		let lastDefinitionLine = -1;
 		for (const label of text.matchAll(definitionLabelPattern)) {
 			const linkStart = document.positionAt(label.index);
@@ -447,7 +453,7 @@ export class MdLinkComputer {
 				excluded.push(range);
 			}
 
-			const target = createHref(docUri, linkText, this.#workspace);
+			const target = createHref(docUri, linkText.trim(), this.#workspace);
 			if (!target) {
 				continue;
 			}
@@ -482,7 +488,7 @@ export class MdLinkComputer {
 			}
 			definitions = definitions.filter(def => !def.isInParagraph || !hasDefinition(def.ref.text));
 		}
-		return { definitions, noLinkRanges: codeRanges.concatInline(excluded), hasDefinition };
+		return { definitions, excluded, hasDefinition };
 	}
 
 	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges, offsets?: number[]): MdLink[] {
@@ -500,7 +506,7 @@ export class MdLinkComputer {
 		const links: MdLink[] = [];
 		const docUri = getDocUri(document);
 		const visit = (node: HTMLElement) => {
-			for (const { start, raw, href } of getHtmlLinkAttributes(node)) {
+			for (const { start, raw, href } of getHtmlLinkAttributes(node, !!offsets)) {
 				// Markdown escapes do not apply inside raw HTML blocks.
 				if (isEscaped(text, node.range[0]) && !noLinkRanges.containsOffset(document, node.range[0])) {
 					continue;

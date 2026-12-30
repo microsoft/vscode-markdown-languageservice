@@ -238,6 +238,9 @@ suite('Link computer', () => {
 		const links = await getLinksForText('[a](file\u00a0"name") [b](\u2003file\u2003) [c](\tfile\u00a0\t"title")');
 		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['file\u00a0"name"', '\u2003file\u2003', 'file\u00a0']);
 		assert.deepStrictEqual(links.map(link => !!link.source.titleRange), [false, false, true]);
+		const [external] = await getLinksForText('[a](\u00a0https://example.org)');
+		assert.strictEqual(external.href.kind, HrefKind.External);
+		assert.strictEqual(external.href.rawTarget, 'https://example.org');
 	});
 
 	test('Should handle links with balanced parens', async () => {

@@ -44,16 +44,22 @@ export function getHtmlAttributeValueRange(document: ITextDocument, node: HTMLEl
 	return undefined;
 }
 
-export function* getHtmlLinkAttributes(node: HTMLElement) {
+export function* getHtmlLinkAttributes(node: HTMLElement, includeOtherAttributes: boolean) {
 	const names = htmlTagPathAttrs.get(node.tagName);
-	if (!names) {
+	if (!node.rawAttrs || (!names && !includeOtherAttributes)) {
 		return;
 	}
 
 	const seen = new Set<string>();
 	for (const { name, raw, start, quoted } of getHtmlAttributes(node)) {
 		const key = name.toLowerCase();
-		if (!names.includes(key) || !raw || seen.has(key)) {
+		if (!raw) {
+			continue;
+		}
+		if (!names?.includes(key) || seen.has(key)) {
+			if (includeOtherAttributes) {
+				yield { start, raw, href: undefined };
+			}
 			continue;
 		}
 		seen.add(key);

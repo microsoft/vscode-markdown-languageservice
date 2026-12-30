@@ -385,6 +385,25 @@ suite('Organize link definitions', () => {
 		}
 	}));
 
+	test('Should keep references after discarded destinations and across code span boundaries', withStore(async (store) => {
+		for (const eol of ['\n', '\r\n']) {
+			for (const [body, ...definitions] of [
+				['[r][r](`)`) [a] `x`', '[a]: a.md', '[r]: r.md'],
+				['[outer [inner [text]](inside.md)](prefix[ref])', '[ref]: ref.md'],
+				['[outer [inner]](prefix[ref])', '[inner]: a.md', '[ref]: ref.md'],
+				['[!foo][]', '[!foo]: x.md'],
+				['- ![x] not supported', '[x]: x.png'],
+			]) {
+				const doc = new InMemoryDocument(workspacePath('test.md'), [body, '', ...definitions].join(eol));
+				assert.deepStrictEqual(await getOrganizeEdits(store, doc, true), [], body);
+			}
+			const body = 'Press ` to open the [console].';
+			const live = '[console]: console.md';
+			const doc = new InMemoryDocument(workspacePath('test.md'), [body, '', '[`foo`]: foo.md', live].join(eol));
+			assert.strictEqual(doc.previewEdits(await getOrganizeEdits(store, doc, true)), [body, '', live].join(eol));
+		}
+	}));
+
 	test('Should preserve the winning destination and all equivalent definitions in both modes', withStore(async (store) => {
 		const references = '[read][link] [a]';
 		const a = '[a]: a.md';

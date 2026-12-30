@@ -5,7 +5,7 @@
 
 import * as l10n from '@vscode/l10n';
 import * as lsp from 'vscode-languageserver-protocol';
-import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
+import { ExternalHref, HrefKind, InternalHref, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
 import { comparePosition, isBefore, translatePosition } from '../../types/position.js';
 import { getDocUri, getLine, ITextDocument } from '../../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
@@ -87,7 +87,7 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 	#getExtractLinkAction(doc: ITextDocument, linkInfo: MdDocumentLinksInfo, targetLink: MdInlineLink<InternalHref | ExternalHref> | MdAutoLink): lsp.CodeAction {
 		const builder = new WorkspaceEditBuilder();
 		const resource = getDocUri(doc);
-		const placeholder = this.#getPlaceholder(linkInfo.definitions);
+		const placeholder = this.#getPlaceholder(linkInfo);
 
 		// Rewrite all inline occurrences of the link
 		const definitions: MdLinkDefinition[] = [];
@@ -117,11 +117,11 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		};
 	}
 
-	#getPlaceholder(definitions: LinkDefinitionSet): string {
+	#getPlaceholder(linkInfo: MdDocumentLinksInfo): string {
 		const base = 'def';
 		for (let i = 1; ; ++i) {
 			const name = i === 1 ? base : `${base}${i}`;
-			if (typeof definitions.lookup(name) === 'undefined') {
+			if (!linkInfo.definitions.lookup(name)) {
 				return name;
 			}
 		}

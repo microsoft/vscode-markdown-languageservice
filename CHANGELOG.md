@@ -2,7 +2,8 @@
 
 ## Unreleased
 - Preserve Markdown heading syntax and update links to duplicate headings when renaming in lists, block quotes, and multiline Setext headings.
-- Preserve heading text when renaming reference links. Update affected anchors and cancel edits that would remove a heading or leave an empty link target.
+- Preserve heading text when renaming reference links, including list definitions and labels without a workspace folder.
+- Update angle-bracket links when headings move. Cancel renames that would remove a heading, delete a linked HTML id, or leave an empty link target.
 - Recognize nested Markdown link labels and balanced destinations, and ignore link syntax inside HTML comments and code spans.
 - Keep HTML attributes intact when extracting Markdown links to reference definitions.
 - Preserve definitions used by multiline collapsed links and images, and recognize reference syntax even without a workspace folder.

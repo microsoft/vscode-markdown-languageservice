@@ -6,8 +6,8 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
-import { githubSlugifier } from '../slugify.js';
-import { MdTableOfContentsProvider, TocHeaderEntry, TocHtmlIdEntry } from '../tableOfContents.js';
+import { getLinkSlug, githubSlugifier } from '../slugify.js';
+import { MdTableOfContentsProvider, TocEntry, TocHeaderEntry, TocHtmlIdEntry } from '../tableOfContents.js';
 import { findLinkAtPosition, getReferenceLabelMatches, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { areRangesEqual, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
@@ -55,6 +55,13 @@ export interface MdHtmlIdReference extends MdReferenceBase {
 }
 
 export type MdReference = MdLinkReference | MdHeaderReference | MdHtmlIdReference;
+
+function anchorDeclaration(entry: TocEntry, isTriggerLocation: boolean): MdHeaderReference | MdHtmlIdReference {
+	const location = entry.declarationLocation;
+	return entry.kind === 'header'
+		? { kind: MdReferenceKind.Header, isTriggerLocation, isDefinition: true, location, header: entry }
+		: { kind: MdReferenceKind.HtmlId, isTriggerLocation, isDefinition: true, location, htmlId: entry };
+}
 
 /**
  * Stateful object that computes references for markdown files.
@@ -111,20 +118,17 @@ export class MdReferencesProvider extends Disposable {
 			return [];
 		}
 
-		const header = toc.lookupByPosition(position);
-		if (header?.kind === 'header') {
-			const links = await this.getLinksToHeaders(document, [header], token);
-			return token.isCancellationRequested ? [] : [{
-				kind: MdReferenceKind.Header,
-				isTriggerLocation: true,
-				isDefinition: true,
-				location: header.declarationLocation,
-				header,
-			}, ...links.get(header) ?? []];
-		} else if (header?.kind === 'html-id') {
-			return this.#getReferencesToHtmlId(document, header, token);
+		const entry = toc.lookupByPosition(position);
+		if (!entry) {
+			return [];
 		}
-		return [];
+
+		const declaration = anchorDeclaration(entry, true);
+		if (entry.kind === 'html-id' && toc.lookupBySlug(entry.slug) !== entry) {
+			return [declaration];
+		}
+		const links = await this.getLinksToAnchors(document, [entry], token);
+		return token.isCancellationRequested ? [] : [declaration, ...links.get(entry) ?? []];
 	}
 
 	public async getReferencesToFileInWorkspace(resource: URI, token: lsp.CancellationToken): Promise<MdReference[]> {
@@ -138,8 +142,8 @@ export class MdReferencesProvider extends Disposable {
 		return Array.from(this.#findLinksToFile(resource, allLinksInWorkspace, undefined));
 	}
 
-	public async getLinksToHeaders(document: ITextDocument, headers: readonly TocHeaderEntry[], token: lsp.CancellationToken): Promise<Map<TocHeaderEntry, MdLinkReference[]>> {
-		const references = new Map<TocHeaderEntry, MdLinkReference[]>();
+	public async getLinksToAnchors(document: ITextDocument, anchors: readonly TocEntry[], token: lsp.CancellationToken): Promise<Map<TocEntry, MdLinkReference[]>> {
+		const references = new Map<TocEntry, MdLinkReference[]>();
 		const links = await this.#getAllLinksInWorkspace();
 		if (token.isCancellationRequested) {
 			return references;
@@ -147,8 +151,8 @@ export class MdReferencesProvider extends Disposable {
 
 		// Batch updates to duplicate anchors, but respect custom slugifiers' equality rules.
 		const { slugifier } = this.#parser;
-		const bySlug = headers.length > 1 && slugifier === githubSlugifier
-			? new Map(headers.map(header => [header.slug.value, header]))
+		const bySlug = anchors.length > 1 && slugifier === githubSlugifier
+			? new Map(anchors.map(entry => [entry.slug.value, entry]))
 			: undefined;
 		const uri = getDocUri(document);
 		for (const link of links) {
@@ -156,13 +160,13 @@ export class MdReferencesProvider extends Disposable {
 				continue;
 			}
 
-			const slug = slugifier.fromFragment(link.href.fragment);
-			const header = bySlug ? bySlug.get(slug.value) : headers.find(entry => slug.equals(entry.slug));
-			if (header) {
-				let refs = references.get(header);
+			const slug = getLinkSlug(slugifier, link.href.fragment, link.source.isAngleBracketLink);
+			const anchor = bySlug ? bySlug.get(slug.value) : anchors.find(entry => slug.equals(entry.slug));
+			if (anchor) {
+				let refs = references.get(anchor);
 				if (!refs) {
 					refs = [];
-					references.set(header, refs);
+					references.set(anchor, refs);
 				}
 				refs.push({
 					kind: MdReferenceKind.Link,
@@ -177,42 +181,8 @@ export class MdReferencesProvider extends Disposable {
 		return references;
 	}
 
-	async #getReferencesToHtmlId(document: ITextDocument, htmlId: TocHtmlIdEntry, token: lsp.CancellationToken): Promise<MdReference[]> {
-		const links = await this.#getAllLinksInWorkspace();
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
-		const references: MdReference[] = [];
-
-		references.push({
-			kind: MdReferenceKind.HtmlId,
-			isTriggerLocation: true,
-			isDefinition: true,
-			location: htmlId.declarationLocation,
-			htmlId,
-		});
-
-		for (const link of links) {
-			if (link.href.kind === HrefKind.Internal
-				&& looksLikePathToResource(this.#configuration, link.href.path, getDocUri(document))
-				&& this.#parser.slugifier.fromFragment(link.href.fragment).equals(htmlId.slug)
-			) {
-				references.push({
-					kind: MdReferenceKind.Link,
-					isTriggerLocation: false,
-					isDefinition: false,
-					link,
-					location: { uri: link.source.resource.toString(), range: link.source.hrefRange },
-				});
-			}
-		}
-
-		return references;
-	}
-
 	async #getReferencesToLink(document: ITextDocument, docLinks: readonly MdLink[], sourceLink: MdLink, triggerPosition: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
-		if (sourceLink.href.kind === HrefKind.Reference || (sourceLink.kind === MdLinkKind.Definition && rangeContains(sourceLink.ref.range, triggerPosition))) {
+		if (sourceLink.href.kind === HrefKind.Reference || sourceLink.href.kind === HrefKind.Unresolved || (sourceLink.kind === MdLinkKind.Definition && rangeContains(sourceLink.ref.range, triggerPosition))) {
 			return Array.from(getReferenceLabelMatches(docLinks, sourceLink), ({ link, range }) => ({
 				kind: MdReferenceKind.Link,
 				isTriggerLocation: link === sourceLink,
@@ -255,23 +225,10 @@ export class MdReferencesProvider extends Disposable {
 
 		if (resolvedResource && this.#isMarkdownPath(resolvedResource) && sourceLink.href.fragment && sourceLink.source.hrefFragmentRange && rangeContains(sourceLink.source.hrefFragmentRange, triggerPosition)) {
 			const toc = await this.#tocProvider.get(resolvedResource, { includeHtmlIds: true });
-			const entry = toc?.lookupByFragment(sourceLink.href.fragment);
-			if (entry && entry.kind === 'header') {
-				references.push({
-					kind: MdReferenceKind.Header,
-					isTriggerLocation: false,
-					isDefinition: true,
-					location: entry.declarationLocation,
-					header: entry,
-				});
-			} else if (entry && entry.kind === 'html-id') {
-				references.push({
-					kind: MdReferenceKind.HtmlId,
-					isTriggerLocation: false,
-					isDefinition: true,
-					location: entry.declarationLocation,
-					htmlId: entry,
-				});
+			const slug = getLinkSlug(this.#parser.slugifier, sourceLink.href.fragment, sourceLink.source.isAngleBracketLink);
+			const entry = toc?.lookupBySlug(slug);
+			if (entry) {
+				references.push(anchorDeclaration(entry, false));
 			}
 
 			for (const link of allLinksInWorkspace) {
@@ -279,7 +236,7 @@ export class MdReferencesProvider extends Disposable {
 					continue;
 				}
 
-				if (this.#parser.slugifier.fromHeading(link.href.fragment).equals(this.#parser.slugifier.fromHeading(sourceLink.href.fragment))) {
+				if (link.href.fragment && getLinkSlug(this.#parser.slugifier, link.href.fragment, link.source.isAngleBracketLink).equals(slug)) {
 					const isTriggerLocation = sourceLink.source.resource.fsPath === link.source.resource.fsPath && areRangesEqual(sourceLink.source.hrefRange, link.source.hrefRange);
 					references.push({
 						kind: MdReferenceKind.Link,

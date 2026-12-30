@@ -281,6 +281,38 @@ suite('Rename', () => {
 			assert.strictEqual(doc.previewEdits(change.edits), doc.getText().replaceAll('anchor', 'target'));
 		}));
 
+		test('Rename should only edit a shadowed HTML id, leaving links to the heading intact', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'Foo', '<span id="foo"></span>', '===', '', '[jump](#foo)',
+			));
+			const other = new InMemoryDocument(workspacePath('other.md'), '[jump](doc.md#foo)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+			const position = lsp.Position.create(1, 11);
+			const info = await prepareRename(store, doc, position, workspace);
+			assert.strictEqual(info?.placeholder, 'foo');
+			assertRangeEqual(info.range, lsp.Range.create(1, 10, 1, 13));
+			const edit = await getRenameEdits(store, doc, position, 'target', workspace);
+			assertEditsEqual(edit!, { uri: doc.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(1, 10, 1, 13), 'target')] });
+		}));
+
+		test('Rename should protect linked HTML ids removed with a heading title', withStore(async (store) => {
+			const title = joinLines('Foo', 'More <span id="anchor"></span>', '===');
+			const position = lsp.Position.create(0, 1);
+			for (const [local, external] of [['[jump](#anchor)', ''], ['', '[jump](doc.md#anchor)']]) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(title, '', local));
+				const other = new InMemoryDocument(workspacePath('other.md'), external);
+				const workspace = store.add(new InMemoryWorkspace([doc, other]));
+				assert.strictEqual(await getRenameEdits(store, doc, position, 'New', workspace), undefined);
+				assert.ok(await getRenameEdits(store, doc, position, 'New <span id="anchor"></span>', workspace));
+			}
+
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'Foo', '[self](#anchor) <span id="anchor"></span>', '===',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			assert.ok(await getRenameEdits(store, doc, position, 'New', workspace));
+		}));
+
 		test('Rename should cancel if a later heading is lost', withStore(async (store) => {
 			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# Foo', '# Bar'));
 			const workspace = store.add(new InMemoryWorkspace([doc]));
@@ -577,6 +609,23 @@ suite('Rename', () => {
 			}
 		}));
 
+		test('Rename should update angle-bracket links to a shifted heading using its title', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# Start', '# A B'));
+			const other = new InMemoryDocument(workspacePath('other.md'), '[jump](<doc.md#A B>) [slug](doc.md#a-b)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+			for (const [source, position, name, slug] of [
+				[doc, lsp.Position.create(0, 3), 'A B', 'a-b-1'],
+				[other, lsp.Position.create(0, 16), 'New', 'new'],
+			] as const) {
+				const edit = await getRenameEdits(store, source, position, name, workspace);
+				const changes = edit!.documentChanges!.filter(lsp.TextDocumentEdit.is);
+				assert.strictEqual(other.previewEdits(changes.find(c => c.textDocument.uri === other.uri)!.edits),
+					`[jump](<doc.md#${slug}>) [slug](doc.md#${slug})`);
+				assert.strictEqual(doc.previewEdits(changes.find(c => c.textDocument.uri === doc.uri)!.edits),
+					source === doc ? joinLines('# A B', '# A B') : joinLines('# Start', '# New'));
+			}
+		}));
+
 		test('Rename in a list should update links to a nested duplicate header across files', withStore(async (store) => {
 			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 				`- # Foo`,
@@ -654,6 +703,19 @@ suite('Rename', () => {
 			assert.strictEqual(doc.previewEdits(change.edits), joinLines(
 				'# Manual', '', '[jump](#manual)', '', 'Paragraph', '[Guide]: /home',
 			));
+		}));
+
+		test('Rename should edit both reference labels without a workspace folder', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+				'# See [Guide]', '', '[Guide]: /guide.md',
+			));
+			const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+			for (const position of [lsp.Position.create(0, 8), lsp.Position.create(2, 3)]) {
+				const edit = await getRenameEdits(store, doc, position, 'Manual', workspace);
+				const change = edit?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), joinLines('# See [Guide][Manual]', '', '[Manual]: /guide.md'));
+			}
 		}));
 
 		test('Rename in a heading should follow a reference defined in a blockquote or list', withStore(async (store) => {

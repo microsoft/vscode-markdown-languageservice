@@ -957,10 +957,11 @@ suite('Link computer', () => {
 
 	test(`Should allow links to end with ':' if they are not link defs (https://github.com/microsoft/vscode/issues/162691)`, async () => {
 		const links = await getLinksForText(joinLines(
-			`- [@just-web/contributions]: abc`,
+			`- [@just-web/contributions]: dependency of other packages`,
 			`- [@just-web/contributions]:`,
 			`- [@just-web/contributions][]:`,
 			`- [@just-web/contributions][ref]:`,
+			`- [@just-web/contributions]: abc`,
 		));
 
 		assertLinksEqual(links, [
@@ -968,6 +969,7 @@ suite('Link computer', () => {
 			lsp.Range.create(1, 3, 1, 26),
 			lsp.Range.create(2, 3, 2, 26),
 			lsp.Range.create(3, 28, 3, 31),
+			{ range: lsp.Range.create(4, 29, 4, 32), sourceText: 'abc' },
 		]);
 	});
 

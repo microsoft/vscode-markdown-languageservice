@@ -9,7 +9,8 @@ import { rangeContains } from './range.js';
 export enum HrefKind {
 	External,
 	Internal,
-	Reference
+	Reference,
+	Unresolved
 }
 
 export interface ExternalHref {
@@ -126,7 +127,8 @@ export interface MdLinkDefinition {
 		readonly range: lsp.Range;
 		readonly text: string;
 	};
-	readonly href: ExternalHref | InternalHref;
+	/** The label is still a declaration when its destination needs a workspace folder. */
+	readonly href: ExternalHref | InternalHref | { readonly kind: HrefKind.Unresolved };
 }
 
 export interface MdAutoLink {
@@ -143,7 +145,7 @@ function isHeadingText(link: MdLink): boolean {
 }
 
 export function findLinkAtPosition(links: readonly MdLink[], position: lsp.Position): MdLink | undefined {
-	return links.find(link => (rangeContains(link.source.hrefRange, position) && !isHeadingText(link))
+	return links.find(link => (rangeContains(link.source.hrefRange, position) && link.href.kind !== HrefKind.Unresolved && !isHeadingText(link))
 		|| (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position)));
 }
 

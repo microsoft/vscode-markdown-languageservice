@@ -15,8 +15,7 @@ import { InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
-async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, removeUnused = false): Promise<lsp.TextEdit[]> {
-	const workspace = store.add(new InMemoryWorkspace([doc]));
+async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, removeUnused = false, workspace = store.add(new InMemoryWorkspace([doc]))): Promise<lsp.TextEdit[]> {
 	const engine = createNewMarkdownEngine();
 	const config = getLsConfiguration({});
 
@@ -27,6 +26,12 @@ async function getOrganizeEdits(store: DisposableStore, doc: InMemoryDocument, r
 }
 
 suite('Organize link definitions', () => {
+	test('Should leave unresolved definitions in place without a workspace folder', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# [Foo]', '[foo]: /url', '[unused]: /other', '> bar'));
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		assert.deepStrictEqual(await getOrganizeEdits(store, doc, true, workspace), []);
+	}));
+
 	test('Should return empty edit for file without links', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(`# h1`));
 		const edits = await getOrganizeEdits(store, doc);

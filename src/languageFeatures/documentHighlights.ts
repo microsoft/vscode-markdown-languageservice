@@ -12,26 +12,26 @@ import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { isSameResource, looksLikePathToResource } from '../util/path.js';
 import { URI } from '../util/vscodeUri.js';
 import { tryAppendMarkdownFileExtension } from '../workspace.js';
-import { MdLinkProvider } from './documentLinks.js';
+import { MdWorkspaceInfoCache } from '../workspaceCache.js';
 
 export class MdDocumentHighlightProvider {
 
 	readonly #configuration: LsConfiguration;
 	readonly #tocProvider: MdTableOfContentsProvider;
-	readonly #linkProvider: MdLinkProvider;
+	readonly #linkCache: MdWorkspaceInfoCache<readonly MdLink[]>;
 
 	constructor(
 		configuration: LsConfiguration,
 		tocProvider: MdTableOfContentsProvider,
-		linkProvider: MdLinkProvider,
+		linkCache: MdWorkspaceInfoCache<readonly MdLink[]>,
 	) {
 		this.#configuration = configuration;
 		this.#tocProvider = tocProvider;
-		this.#linkProvider = linkProvider;
+		this.#linkCache = linkCache;
 	}
 
 	public async getDocumentHighlights(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<lsp.DocumentHighlight[]> {
-		const { links } = await this.#linkProvider.getLinks(document);
+		const [links] = await this.#linkCache.getForDocs([document]);
 		if (token.isCancellationRequested) {
 			return [];
 		}
@@ -47,7 +47,7 @@ export class MdDocumentHighlightProvider {
 			if (link.href.kind === HrefKind.External) {
 				return [...this.#getHighlightsForExternalLink(link.href.uri, links)];
 			}
-			if (!link.source.hrefFragmentRange || !rangeContains(link.source.hrefFragmentRange, position)) {
+			if (link.href.kind === HrefKind.Internal && (!link.source.hrefFragmentRange || !rangeContains(link.source.hrefFragmentRange, position))) {
 				return [...this.#getHighlightsForLinkPath(link.href.path, links)];
 			}
 		}
@@ -58,7 +58,7 @@ export class MdDocumentHighlightProvider {
 		}
 
 		if (link?.href.kind === HrefKind.Internal) {
-			return [...this.#getHighlightsForLinkFragment(document, link.href, links, toc)];
+			return [...this.#getHighlightsForLinkFragment(document, link.href, link.source.isAngleBracketLink, links, toc)];
 		}
 
 		const header = toc.lookupByPosition(position);
@@ -71,9 +71,9 @@ export class MdDocumentHighlightProvider {
 		const docUri = getDocUri(document);
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Internal
-				&& toc.lookupByFragment(link.href.fragment) === header
 				&& link.source.hrefFragmentRange
 				&& isSameResource(link.href.path, docUri)
+				&& toc.lookByLink({ fragment: link.href.fragment, isAngleBracketLink: link.source.isAngleBracketLink }) === header
 			) {
 				yield {
 					range: modifyRange(link.source.hrefFragmentRange, link.source.hrefPathRange.end),
@@ -83,16 +83,16 @@ export class MdDocumentHighlightProvider {
 		}
 	}
 
-	*#getHighlightsForLinkFragment(document: ITextDocument, href: InternalHref, links: readonly MdLink[], toc: TableOfContents): Iterable<lsp.DocumentHighlight> {
+	*#getHighlightsForLinkFragment(document: ITextDocument, href: InternalHref, isAngleBracketLink: boolean, links: readonly MdLink[], toc: TableOfContents): Iterable<lsp.DocumentHighlight> {
 		const targetDoc = tryAppendMarkdownFileExtension(this.#configuration, href.path);
 		if (!targetDoc) {
 			return;
 		}
 
-		const fragment = href.fragment.toLowerCase();
+		const slug = toc.getLinkSlug(href.fragment, isAngleBracketLink);
 
 		if (isSameResource(targetDoc, getDocUri(document))) {
-			const header = toc.lookupByFragment(fragment);
+			const header = toc.lookupBySlug(slug);
 			if (header) {
 				yield { range: header.declarationLocation.range, kind: lsp.DocumentHighlightKind.Write };
 			}
@@ -100,7 +100,7 @@ export class MdDocumentHighlightProvider {
 
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Internal && looksLikePathToResource(this.#configuration, link.href.path, targetDoc)) {
-				if (link.source.hrefFragmentRange && link.href.fragment.toLowerCase() === fragment) {
+				if (link.source.hrefFragmentRange && toc.getLinkSlug(link.href.fragment, link.source.isAngleBracketLink).equals(slug)) {
 					yield {
 						range: modifyRange(link.source.hrefFragmentRange, link.source.hrefPathRange.end),
 						kind: lsp.DocumentHighlightKind.Read,

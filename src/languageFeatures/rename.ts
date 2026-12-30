@@ -9,7 +9,7 @@ import { LsConfiguration, defaultMarkdownFileExtension } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { ISlugifier } from '../slugify.js';
-import { MdTableOfContentsProvider, TableOfContents, TocHeaderEntry } from '../tableOfContents.js';
+import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
 import { HrefKind, InternalHref, MdLink, MdLinkKind, MdLinkSource } from '../types/documentLink.js';
 import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument.js';
 import { arePositionsEqual, translatePosition } from '../types/position.js';
@@ -269,7 +269,7 @@ export class MdRenameProvider {
 					continue;
 				}
 				if (!slug) {
-					this.#logger.log(LogLevel.Debug, 'RenameProvider: empty fragment would link to the document', { document: doc.uri });
+					this.#logger.log(LogLevel.Debug, 'RenameProvider: rename would remove a linked anchor', { document: doc.uri });
 					return false;
 				}
 				this.#replaceFragment(builder, ref, slug);
@@ -278,12 +278,12 @@ export class MdRenameProvider {
 		};
 
 		if (changes.shifted.size) {
-			const links = await this.#referencesProvider.getLinksToHeaders(doc, [...changes.shifted.keys()], token);
+			const links = await this.#referencesProvider.getLinksToAnchors(doc, [...changes.shifted.keys()], token);
 			if (token.isCancellationRequested) {
 				return;
 			}
-			for (const [header, slug] of changes.shifted) {
-				if (!updateLinks(links.get(header) ?? [], slug)) {
+			for (const [anchor, slug] of changes.shifted) {
+				if (!updateLinks(links.get(anchor) ?? [], slug)) {
 					return;
 				}
 			}
@@ -298,22 +298,33 @@ export class MdRenameProvider {
 	}
 
 	async #getHeadingChanges(doc: ITextDocument, edits: lsp.TextEdit[], title: lsp.Range | undefined, token: lsp.CancellationToken) {
-		const oldToc = await this.#tableOfContentProvider.getForDocument(doc);
+		const oldToc = await this.#tableOfContentProvider.getForDocument(doc, { includeHtmlIds: !!title });
 		if (token.isCancellationRequested) {
 			return;
 		}
-		const shifted = new Map<TocHeaderEntry, string>();
+		const shifted = new Map<TocEntry, string>();
 		let renamedSlug: string | undefined;
-		if (!oldToc.entries.length) {
+		if (!oldToc.headers.length) {
 			return { shifted, renamedSlug };
 		}
 
 		// A renamed definition can also resolve other labels and change a heading's visible text.
 		const editedDoc = new InMemoryDocument(getDocUri(doc), doc.getText(), tempDocVersion);
 		editedDoc.replaceContents(editedDoc.previewEdits(edits));
-		const newToc = await TableOfContents.create(this.#parser, editedDoc, token);
+		const checkIds = !!title && oldToc.entries.length > oldToc.headers.length;
+		const newToc = await TableOfContents.create(this.#parser, editedDoc, token, { includeHtmlIds: checkIds });
 		if (token.isCancellationRequested) {
 			return;
+		}
+
+		if (checkIds) {
+			// Treat removed or shadowed ids like empty heading slugs: only surviving links prevent the edit.
+			const remaining = new Set(newToc.entries.filter(entry => entry.kind === 'html-id').map(id => id.slug.value));
+			for (const entry of oldToc.entries) {
+				if (entry.kind === 'html-id' && !remaining.has(entry.slug.value)) {
+					shifted.set(entry, '');
+				}
+			}
 		}
 
 		// Walk the headings in source order. Multiple reference edits can each move later lines.
@@ -329,15 +340,12 @@ export class MdRenameProvider {
 			return line + lineDelta;
 		};
 
-		const newHeaders = new Map(newToc.entries.map(entry => [entry.declarationLocation.range.start.line, entry]));
-		for (const header of oldToc.entries) {
-			if (header.kind !== 'header') {
-				continue;
-			}
+		const newHeaders = new Map(newToc.headers.map(entry => [entry.declarationLocation.range.start.line, entry]));
+		for (const header of oldToc.headers) {
 			const { start, end } = header.declarationLocation.range;
 			const next = newHeaders.get(mapLine(start.line));
 			// A replacement ATX heading on the same line would orphan the Setext underline.
-			if (next?.kind !== 'header' || (header.isSetext && (!next.isSetext || next.declarationLocation.range.end.line + 1 !== mapLine(end.line + 1)))) {
+			if (!next || (header.isSetext && (!next.isSetext || next.declarationLocation.range.end.line + 1 !== mapLine(end.line + 1)))) {
 				this.#logger.log(LogLevel.Debug, 'RenameProvider: rename would remove a heading', { document: doc.uri, line: start.line });
 				return;
 			}

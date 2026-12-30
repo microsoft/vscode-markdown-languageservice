@@ -7,7 +7,7 @@ import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../config.js';
 import { MdDocumentHighlightProvider } from '../languageFeatures/documentHighlights.js';
-import { MdLinkProvider } from '../languageFeatures/documentLinks.js';
+import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { noopToken } from '../util/cancellation.js';
@@ -22,8 +22,8 @@ function getDocumentHighlights(store: DisposableStore, doc: InMemoryDocument, po
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const config = getLsConfiguration({});
-	const linkProvider = store.add(new MdLinkProvider(config, engine, workspace, tocProvider, nulLogger));
-	const provider = new MdDocumentHighlightProvider(config, tocProvider, linkProvider);
+	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
+	const provider = new MdDocumentHighlightProvider(config, tocProvider, linkCache);
 	return provider.getDocumentHighlights(doc, pos, noopToken);
 }
 
@@ -38,6 +38,27 @@ function assertHighlightsEqual(actualHighlights: readonly lsp.DocumentHighlight[
 }
 
 suite('Document highlights', () => {
+	test('Should highlight a reference and its definition without a workspace folder', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# See [Guide]', '', '[Guide]: /guide.md'));
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		assertHighlightsEqual(await getDocumentHighlights(store, doc, { line: 2, character: 3 }, workspace),
+			{ range: lsp.Range.create(0, 7, 0, 12) },
+			{ range: lsp.Range.create(2, 1, 2, 6) },
+		);
+	}));
+
+	test('Should match angle-bracket heading text and the corresponding slug', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# A B', '[a](<#A B>) [b](#a-b)'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const position of [lsp.Position.create(0, 3), lsp.Position.create(1, 7)]) {
+			assertHighlightsEqual(await getDocumentHighlights(store, doc, position, workspace),
+				{ range: lsp.Range.create(0, 0, 0, 5) },
+				{ range: lsp.Range.create(1, 5, 1, 9) },
+				{ range: lsp.Range.create(1, 16, 1, 20) },
+			);
+		}
+	}));
+
 	test('Should highlight an HTML id instead of its enclosing Setext heading', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			'Foo', 'More <span id="anchor"></span>', '===', '', '[jump](#anchor)',

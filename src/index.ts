@@ -269,7 +269,7 @@ export function createLanguageService(init: LanguageServiceInitialization): IMdL
 	const docSymbolProvider = new MdDocumentSymbolProvider(tocProvider, linkProvider, logger);
 	const workspaceSymbolProvider = new MdWorkspaceSymbolProvider(init.workspace, docSymbolProvider);
 	const organizeLinkDefinitions = new MdOrganizeLinkDefinitionProvider(linkProvider);
-	const documentHighlightProvider = new MdDocumentHighlightProvider(config, tocProvider, linkProvider);
+	const documentHighlightProvider = new MdDocumentHighlightProvider(config, tocProvider, linkCache);
 	const rewritePastedLinksProvider = new MdUpdatePastedLinksProvider(config, linkProvider);
 	const hoverProvider = new MdHoverProvider(linkProvider);
 

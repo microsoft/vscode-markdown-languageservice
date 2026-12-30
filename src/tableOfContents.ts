@@ -8,7 +8,7 @@ import { HTMLElement, parse as parseHtml } from 'node-html-parser';
 import { URI } from './util/vscodeUri.js';
 import { ILogger, LogLevel } from './logging.js';
 import { IMdParser, Token } from './parser.js';
-import { ISlug, ISlugifier } from './slugify.js';
+import { getLinkSlug, ISlug, ISlugifier } from './slugify.js';
 import { rangeContains } from './types/range.js';
 import { getDocUri, getLine, ITextDocument } from './types/textDocument.js';
 import { Disposable } from './util/dispose.js';
@@ -106,59 +106,25 @@ export class TableOfContents {
 			return new TableOfContents([], parser.slugifier);
 		}
 
-		const headerEntries = await this.#buildTocFromTokens(parser, document, tokens, token);
-		if (token.isCancellationRequested) {
-			return new TableOfContents([], parser.slugifier);
-		}
-
-		if (options?.includeHtmlIds) {
-			const htmlIdEntries = this.#getHtmlIdEntries(parser, document, tokens);
-
-			// Filter out html id entries that duplicate existing header slugs
-			const headerSlugs = new Set(headerEntries.map(e => e.slug.value));
-			const uniqueHtmlIds = htmlIdEntries.filter(e => !headerSlugs.has(e.slug.value));
-
-			return new TableOfContents([...headerEntries, ...uniqueHtmlIds], parser.slugifier);
-		}
-
-		return new TableOfContents(headerEntries, parser.slugifier);
+		const headers = this.#buildTocFromTokens(parser, document, tokens);
+		const htmlIds = options?.includeHtmlIds ? this.#getHtmlIdEntries(parser, document, tokens) : [];
+		return new TableOfContents(headers, parser.slugifier, htmlIds);
 	}
 
 	public static async createForContainingDoc(parser: IMdParser, workspace: IWorkspace, document: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TableOfContents> {
 		const context = workspace.getContainingDocument?.(getDocUri(document));
 		if (context) {
-			const entries = (await Promise.all(Array.from(context.children, async cell => {
+			const cells = await Promise.all(Array.from(context.children, async cell => {
 				const doc = await workspace.openMarkdownDocument(cell.uri);
-				if (!doc || token.isCancellationRequested) {
-					return [];
-				}
-				return this.#buildToc(parser, doc, token, options);
-			}))).flat();
-			return new TableOfContents(entries, parser.slugifier);
+				return doc && !token.isCancellationRequested ? this.create(parser, doc, token, options) : undefined;
+			}));
+			return new TableOfContents(cells.flatMap(cell => cell?.headers ?? []), parser.slugifier, cells.flatMap(cell => cell ? cell.#htmlIds : []));
 		}
 
 		return this.create(parser, document, token, options);
 	}
 
-	static async #buildToc(parser: IMdParser, document: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TocEntry[]> {
-		const tokens = await parser.tokenize(document);
-		if (token.isCancellationRequested) {
-			return [];
-		}
-
-		const headerEntries = await this.#buildTocFromTokens(parser, document, tokens, token);
-
-		if (options?.includeHtmlIds) {
-			const htmlIdEntries = this.#getHtmlIdEntries(parser, document, tokens);
-			const headerSlugs = new Set(headerEntries.map(e => e.slug.value));
-			const uniqueHtmlIds = htmlIdEntries.filter(e => !headerSlugs.has(e.slug.value));
-			return [...headerEntries, ...uniqueHtmlIds];
-		}
-
-		return headerEntries;
-	}
-
-	static async #buildTocFromTokens(parser: IMdParser, document: ITextDocument, tokens: readonly Token[], _token: lsp.CancellationToken): Promise<TocEntry[]> {
+	static #buildTocFromTokens(parser: IMdParser, document: ITextDocument, tokens: readonly Token[]): TocHeaderEntry[] {
 		const docUri = getDocUri(document);
 
 		const toc: TocHeaderEntry[] = [];
@@ -224,15 +190,11 @@ export class TableOfContents {
 		}
 
 		// Get full range of section
-		return toc.map((entry, startIndex): TocEntry => {
-			if (entry.kind !== 'header') {
-				return entry;
-			};
-
+		return toc.map((entry, startIndex): TocHeaderEntry => {
 			let end: number | undefined = undefined;
 			for (let i = startIndex + 1; i < toc.length; ++i) {
 				const targetToc = toc[i];
-				if (targetToc.kind === 'header' && targetToc.level <= entry.level) {
+				if (targetToc.level <= entry.level) {
 					end = targetToc.declarationLocation.range.start.line - 1;
 					break;
 				}
@@ -327,65 +289,78 @@ export class TableOfContents {
 			: NoLinkRanges.fromBlocks(tokens);
 
 		const entries: TocHtmlIdEntry[] = [];
-		const existingSlugs = new Set<string>();
-
-		this.#collectHtmlIdEntries(tree, document, parser, docUri, noLinkRanges, existingSlugs, entries);
+		this.#collectHtmlIdEntries(tree, document, parser, docUri, noLinkRanges, entries);
 
 		return entries;
 	}
 
-	static #collectHtmlIdEntries(node: HTMLElement, document: ITextDocument, parser: IMdParser, docUri: URI, noLinkRanges: NoLinkRanges, existingSlugs: Set<string>, entries: TocHtmlIdEntry[]): void {
+	static #collectHtmlIdEntries(node: HTMLElement, document: ITextDocument, parser: IMdParser, docUri: URI, noLinkRanges: NoLinkRanges, entries: TocHtmlIdEntry[]): void {
 		const idValue = node.attributes?.['id'];
 		if (idValue) {
 			const range = getHtmlAttributeValueRange(document, node, 'id');
 			// Exclude code blocks and inline code, but allow html_block since ids inside HTML are valid
 			if (range && !noLinkRanges.contains(range.start, 'html_block')) {
-				const slug = parser.slugifier.fromFragment(idValue);
-				if (!existingSlugs.has(slug.value)) {
-					existingSlugs.add(slug.value);
-					entries.push({
-						kind: 'html-id',
-						slug,
-						text: idValue,
-						declarationLocation: { uri: docUri.toString(), range },
-					});
-				}
+				entries.push({
+					kind: 'html-id',
+					slug: parser.slugifier.fromFragment(idValue),
+					text: idValue,
+					declarationLocation: { uri: docUri.toString(), range },
+				});
 			}
 		}
 
 		for (const child of node.childNodes) {
 			if (child instanceof HTMLElement) {
-				this.#collectHtmlIdEntries(child, document, parser, docUri, noLinkRanges, existingSlugs, entries);
+				this.#collectHtmlIdEntries(child, document, parser, docUri, noLinkRanges, entries);
 			}
 		}
 	}
 
 	readonly #slugifier: ISlugifier;
+	readonly #htmlIds: readonly TocHtmlIdEntry[];
+	public readonly entries: readonly TocEntry[];
 
 	private constructor(
-		public readonly entries: readonly TocEntry[],
+		public readonly headers: readonly TocHeaderEntry[],
 		slugifier: ISlugifier,
+		htmlIds: readonly TocHtmlIdEntry[] = [],
 	) {
 		this.#slugifier = slugifier;
+		this.#htmlIds = htmlIds;
+		this.entries = headers;
+		if (htmlIds.length) {
+			// Keep all declarations selectable, but only offer the winning fragment targets.
+			const seen = new Set(headers.map(header => header.slug.value));
+			const entries: TocEntry[] = [...headers];
+			for (const id of htmlIds) {
+				if (!seen.has(id.slug.value)) {
+					seen.add(id.slug.value);
+					entries.push(id);
+				}
+			}
+			this.entries = entries;
+		}
 	}
 
 	public lookupByFragment(fragmentText: string): TocEntry | undefined {
-		const slug = this.#slugifier.fromFragment(fragmentText);
-		return this.entries.find(entry => entry.slug.equals(slug));
+		return this.lookupBySlug(this.#slugifier.fromFragment(fragmentText));
 	}
 
 	public lookupByPosition(position: lsp.Position): TocEntry | undefined {
-		// HTML ids follow headings in the TOC and are more specific than their enclosing title.
-		return this.entries.findLast(entry => rangeContains(entry.declarationLocation.range, position));
+		const contains = (entry: TocEntry) => rangeContains(entry.declarationLocation.range, position);
+		return this.#htmlIds.find(contains) ?? this.headers.find(contains);
 	}
 
-	public lookupByHeading(text: string): TocEntry | undefined {
-		const slug = this.#slugifier.fromHeading(text);
+	public lookupBySlug(slug: ISlug): TocEntry | undefined {
 		return this.entries.find(entry => entry.slug.equals(slug));
 	}
 
+	public getLinkSlug(fragment: string, isAngleBracketLink: boolean): ISlug {
+		return getLinkSlug(this.#slugifier, fragment, isAngleBracketLink);
+	}
+
 	public lookByLink(link: { readonly isAngleBracketLink: boolean; readonly fragment: string; }): TocEntry | undefined {
-		return link.isAngleBracketLink ? this.lookupByHeading(link.fragment) : this.lookupByFragment(link.fragment);
+		return this.lookupBySlug(this.getLinkSlug(link.fragment, link.isAngleBracketLink));
 	}
 }
 

@@ -13,6 +13,7 @@ import { rangeContains } from './types/range.js';
 import { getDocUri, getLine, ITextDocument } from './types/textDocument.js';
 import { Disposable } from './util/dispose.js';
 import { getHtmlAttributeValueRange } from './util/html.js';
+import { scanLinks } from './util/linkScanner.js';
 import { NoLinkRanges } from './util/noLinkRanges.js';
 import { ResourceMap } from './util/resourceMap.js';
 import { IWorkspace } from './workspace.js';
@@ -22,6 +23,7 @@ export type TocEntry = TocHeaderEntry | TocHtmlIdEntry;
 
 export interface TocHeaderEntry {
 	readonly kind: 'header';
+	readonly isSetext: boolean;
 
 	readonly slug: ISlug;
 
@@ -211,6 +213,7 @@ export class TableOfContents {
 
 			toc.push({
 				kind: 'header',
+				isSetext: open.markup === '=' || open.markup === '-',
 				slug,
 				text: bodyText.trim(),
 				level: TableOfContents.#getHeaderLevel(open.markup),
@@ -319,7 +322,9 @@ export class TableOfContents {
 		}
 
 		const docUri = getDocUri(document);
-		const noLinkRanges = NoLinkRanges.compute(tokens, document);
+		const noLinkRanges = text.includes('`') || text.includes('<!--')
+			? scanLinks(document, tokens).noLinkRanges
+			: NoLinkRanges.fromBlocks(tokens);
 
 		const entries: TocHtmlIdEntry[] = [];
 		const existingSlugs = new Set<string>();
@@ -370,7 +375,8 @@ export class TableOfContents {
 	}
 
 	public lookupByPosition(position: lsp.Position): TocEntry | undefined {
-		return this.entries.find(entry => rangeContains(entry.declarationLocation.range, position));
+		// HTML ids follow headings in the TOC and are more specific than their enclosing title.
+		return this.entries.findLast(entry => rangeContains(entry.declarationLocation.range, position));
 	}
 
 	public lookupByHeading(text: string): TocEntry | undefined {

@@ -6,8 +6,7 @@
 import * as l10n from '@vscode/l10n';
 import * as lsp from 'vscode-languageserver-protocol';
 import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdAutoLink, MdInlineLink, MdLink, MdLinkDefinition, MdLinkKind } from '../../types/documentLink.js';
-import { comparePosition, translatePosition } from '../../types/position.js';
-import { rangeIntersects } from '../../types/range.js';
+import { comparePosition, isBefore, translatePosition } from '../../types/position.js';
 import { getDocUri, getLine, ITextDocument } from '../../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../../util/editBuilder.js';
 import { isSameResource } from '../../util/path.js';
@@ -53,7 +52,13 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 			return [];
 		}
 
-		const linksInRange = linkInfo.links.filter(link => link.kind !== MdLinkKind.Definition && !link.source.htmlAttribute && rangeIntersects(range, link.source.range));
+		if (inHtmlAttribute(doc, linkInfo.nestedAttributes, range.start, range.end)) {
+			return [MdExtractLinkDefinitionCodeActionProvider.notOnLinkAction];
+		}
+
+		const linksInRange = linkInfo.links.filter(link => link.kind !== MdLinkKind.Definition && !link.source.htmlAttribute
+			&& !isBefore(link.source.range.end, range.start) && !isBefore(range.end, link.source.range.start)
+			&& !inHtmlAttribute(doc, linkInfo.nestedAttributes, link.source.hrefRange.start));
 		if (!linksInRange.length) {
 			return [MdExtractLinkDefinitionCodeActionProvider.notOnLinkAction];
 		}
@@ -85,15 +90,17 @@ export class MdExtractLinkDefinitionCodeActionProvider {
 		const placeholder = this.#getPlaceholder(linkInfo.definitions);
 
 		// Rewrite all inline occurrences of the link
+		const definitions: MdLinkDefinition[] = [];
 		for (const link of linkInfo.links) {
-			if (canExtract(link) && this.#matchesHref(targetLink.href, link)) {
+			if (link.kind === MdLinkKind.Definition) {
+				definitions.push(link);
+			} else if (canExtract(link) && this.#matchesHref(targetLink.href, link) && !inHtmlAttribute(doc, linkInfo.nestedAttributes, link.source.hrefRange.start)) {
 				const targetRange = link.kind === MdLinkKind.AutoLink ? link.source.range : link.source.targetRange;
 				builder.replace(resource, targetRange, `[${placeholder}]`);
 			}
 		}
 
 		const definitionText = getLinkTargetText(doc, targetLink).trim();
-		const definitions = linkInfo.links.filter(link => link.kind === MdLinkKind.Definition) as MdLinkDefinition[];
 		const defEdit = createAddDefinitionEdit(doc, definitions, [`[${placeholder}]: ${definitionText}`]);
 		builder.insert(resource, defEdit.range.start, defEdit.newText);
 
@@ -143,6 +150,24 @@ export function createAddDefinitionEdit(doc: ITextDocument, existingDefinitions:
 		const line = getLine(doc, defBlock.endLine);
 		return lsp.TextEdit.insert({ line: defBlock.endLine, character: line.length }, '\n' + newDefText);
 	}
+}
+
+function inHtmlAttribute(doc: ITextDocument, offsets: readonly number[], start: lsp.Position, end = start): boolean {
+	if (!offsets.length) {
+		return false;
+	}
+	const from = doc.offsetAt(start);
+	let low = 0;
+	let high = offsets.length / 2;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		if (offsets[2 * mid + 1] < from) {
+			low = mid + 1;
+		} else {
+			high = mid;
+		}
+	}
+	return low < offsets.length / 2 && offsets[2 * low] <= from && doc.offsetAt(end) <= offsets[2 * low + 1];
 }
 
 function canExtract(link: MdLink): link is MdInlineLink<InternalHref | ExternalHref> | MdAutoLink {

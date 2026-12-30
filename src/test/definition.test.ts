@@ -48,6 +48,18 @@ function assertDefinitionsEqual(actualDef: lsp.Definition, ...expectedDefs: { ur
 }
 
 suite('Definitions', () => {
+	test('Should select an HTML id inside a Setext heading from the id or its link', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo', 'More <span id="anchor"></span>', '===', '', '[jump](#anchor)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		for (const position of [lsp.Position.create(1, 16), lsp.Position.create(4, 9)]) {
+			const defs = await getDefinition(store, doc, position, workspace);
+			assertDefinitionsEqual(defs!, { uri: doc.$uri, line: 1, startCharacter: 15, endCharacter: 21 });
+		}
+	}));
+
 	test('Should fall back to the heading when a reference has no definition', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# API [v2]', '', '[v2]'));
 		const workspace = store.add(new InMemoryWorkspace([doc]));

@@ -57,9 +57,9 @@ export function* getHtmlLinkAttributes(node: HTMLElement) {
 			continue;
 		}
 		seen.add(key);
-		if (quoted) {
-			yield { start, raw, href: raw.includes('&') ? node.attributes[name] : raw };
-		}
+		// Only quoted values are navigable, but both forms can contain Markdown syntax.
+		const href = !quoted ? undefined : raw.includes('&') ? node.attributes[name] : raw;
+		yield { start, raw, href };
 	}
 }
 

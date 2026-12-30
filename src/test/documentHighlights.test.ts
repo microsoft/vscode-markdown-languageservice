@@ -38,6 +38,18 @@ function assertHighlightsEqual(actualHighlights: readonly lsp.DocumentHighlight[
 }
 
 suite('Document highlights', () => {
+	test('Should highlight an HTML id instead of its enclosing Setext heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'Foo', 'More <span id="anchor"></span>', '===', '', '[jump](#anchor)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+
+		assertHighlightsEqual(await getDocumentHighlights(store, doc, { line: 1, character: 16 }, workspace),
+			{ range: lsp.Range.create(1, 15, 1, 21) },
+			{ range: lsp.Range.create(4, 7, 4, 14) },
+		);
+	}));
+
 	test('Should distinguish bracketed heading text from unresolved references in the body', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# API [v2]', '', '[jump](#api-v2)', '[v2]'));
 		const workspace = store.add(new InMemoryWorkspace([doc]));

@@ -406,6 +406,32 @@ suite('Organize link definitions', () => {
 		assert.deepStrictEqual(await getOrganizeEdits(store, doc.replaceContents(result), true), []);
 	}));
 
+	test('Should keep shortcuts before an interrupted target but not before valid empty targets', withStore(async (store) => {
+		const text = joinLines(
+			'[a](file.md "unfinished',
+			'',
+			'# [live](live.md) end") [b]() [c](<>)',
+			'',
+			'[a]: a.md',
+		);
+		const doc = new InMemoryDocument(workspacePath('test.md'), text + '\n[b]: b.md\n[c]: c.md');
+		const edits = await getOrganizeEdits(store, doc, true);
+		assert.strictEqual(doc.previewEdits(edits), text);
+	}));
+
+	test('Should preserve definitions used by adjacent images and nested references', withStore(async (store) => {
+		const text = joinLines(
+			'![A][a]![B][b] [C][c][D][d] [outer [in]][missing] [![see [s]](a.png)](page.md)',
+			'x <i title="<!--"> [live][id] <!--',
+			'-->',
+			'',
+			'[a]: a.png', '[b]: b.png', '[c]: c.md', '[d]: d.md', '[id]: live.md', '[in]: doc.md', '[s]: s.md',
+		);
+		const doc = new InMemoryDocument(workspacePath('test.md'), text + '\n[unused]: old.md');
+		const edits = await getOrganizeEdits(store, doc, true);
+		assert.strictEqual(doc.previewEdits(edits), text);
+	}));
+
 	test('Should remove unused definitions when enabled', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
 			`text [b] text`,

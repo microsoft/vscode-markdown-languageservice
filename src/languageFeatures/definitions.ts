@@ -38,7 +38,7 @@ export class MdDefinitionProvider {
 
 		const link = findLinkAtPosition(docLinks, position);
 		if (!link) {
-			const toc = await this.#tocProvider.getForDocument(document);
+			const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
 			return token.isCancellationRequested ? [] : toc.lookupByPosition(position)?.declarationLocation;
 		}
 		if (link.href.kind === HrefKind.Reference || (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position))) {
@@ -59,7 +59,7 @@ export class MdDefinitionProvider {
 			return undefined;
 		}
 
-		const toc = await this.#tocProvider.get(resolvedResource);
+		const toc = await this.#tocProvider.get(resolvedResource, { includeHtmlIds: true });
 		return toc?.lookupByFragment(sourceLink.href.fragment)?.declarationLocation;
 	}
 }

@@ -149,7 +149,7 @@ export class MdRenameProvider {
 		if (triggerRef.kind === MdReferenceKind.Link && (
 			(triggerRef.link.kind === MdLinkKind.Definition && rangeContains(triggerRef.link.ref.range, position)) || triggerRef.link.href.kind === HrefKind.Reference
 		)) {
-			return this.#renameReferenceLinks(allRefsInfo, newName);
+			return this.#renameReferenceLinks(document, allRefsInfo, newName, token);
 		} else if (triggerRef.kind === MdReferenceKind.Link && triggerRef.link.href.kind === HrefKind.External) {
 			return this.#renameExternalLink(allRefsInfo, newName);
 		} else if (triggerRef.kind === MdReferenceKind.Header || triggerRef.kind === MdReferenceKind.HtmlId || (triggerRef.kind === MdReferenceKind.Link && triggerRef.link.source.hrefFragmentRange && rangeContains(triggerRef.link.source.hrefFragmentRange, position) && (triggerRef.link.kind === MdLinkKind.Definition || triggerRef.link.kind === MdLinkKind.Link && triggerRef.link.href.kind === HrefKind.Internal))) {
@@ -209,13 +209,8 @@ export class MdRenameProvider {
 	}
 
 	async #renameFragment(allRefsInfo: MdReferencesResponse, newHeaderText: string, token: lsp.CancellationToken): Promise<lsp.WorkspaceEdit | undefined> {
-		const builder = new WorkspaceEditBuilder();
-		let newSlug = this.#slugifier.fromHeading(newHeaderText);
-		let replacement = newHeaderText;
-
-		const existingHeader = allRefsInfo.references.find(x => x.kind === MdReferenceKind.Header);
+		const existingHeader = this.#findHeaderDeclaration(allRefsInfo.references);
 		if (existingHeader) {
-			// Reparse the actual edit: duplicate suffixes can shift for both the old and the new title.
 			const doc = await this.#workspace.openMarkdownDocument(URI.parse(existingHeader.location.uri));
 			if (token.isCancellationRequested) {
 				return;
@@ -227,6 +222,7 @@ export class MdRenameProvider {
 			}
 
 			const range = existingHeader.header.idDeclarationLocation.range;
+			let replacement = newHeaderText;
 			if (arePositionsEqual(range.start, range.end)) {
 				// Keep an inserted title separate from opening and closing hashes.
 				const line = getLine(doc, range.start.line);
@@ -238,78 +234,125 @@ export class MdRenameProvider {
 				}
 			}
 
-			const editedDoc = new InMemoryDocument(getDocUri(doc), doc.getText(), tempDocVersion)
-				.applyEdits([lsp.TextEdit.replace(range, replacement)]);
-
-			const [oldToc, newToc] = await Promise.all([
-				this.#tableOfContentProvider.getForDocument(doc),
-				TableOfContents.create(this.#parser, editedDoc, token) // Don't use cache for new temp doc
-			]);
-			if (token.isCancellationRequested) {
-				return;
-			}
-
-			// An edit can add or remove headings, so TOC indices need not identify the same headings.
-			const lineDelta = editedDoc.lineCount - doc.lineCount;
-			const newHeaders = new Map(newToc.entries.map(entry => [entry.declarationLocation.range.start.line, entry]));
-			const changedHeaders: { header: TocHeaderEntry; slug: string }[] = [];
-			for (const oldEntry of oldToc.entries) {
-				if (oldEntry.kind !== 'header') {
-					continue;
-				}
-				const line = oldEntry.declarationLocation.range.start.line;
-				const newEntry = newHeaders.get(line > range.end.line ? line + lineDelta : line);
-				if (!newEntry) {
-					this.#logger.log(LogLevel.Debug, 'RenameProvider: rename would remove a heading', { document: doc.uri, line });
-					return;
-				}
-
-				if (line === range.start.line) {
-					newSlug = newEntry.slug;
-				} else if (!oldEntry.slug.equals(newEntry.slug)) {
-					changedHeaders.push({ header: oldEntry, slug: newEntry.slug.value });
-				}
-			}
-
-			if (changedHeaders.length) {
-				const links = await this.#referencesProvider.getLinksToHeaders(doc, changedHeaders.map(change => change.header), token);
-				if (token.isCancellationRequested) {
-					return;
-				}
-
-				for (const { header, slug } of changedHeaders) {
-					for (const ref of links.get(header) ?? []) {
-						this.#replaceFragment(builder, ref, slug, existingHeader);
-					}
-				}
-			}
+			return this.#editWithUpdatedAnchors(doc, [lsp.TextEdit.replace(range, replacement)], token, allRefsInfo.references);
 		}
 
+		const builder = new WorkspaceEditBuilder();
+		const newSlug = this.#slugifier.fromHeading(newHeaderText);
 		for (const ref of allRefsInfo.references) {
-			switch (ref.kind) {
-				case MdReferenceKind.Header:
-					builder.replace(URI.parse(ref.location.uri), ref.header.idDeclarationLocation.range, replacement);
-					break;
-
-				case MdReferenceKind.HtmlId:
-					builder.replace(URI.parse(ref.location.uri), ref.htmlId.declarationLocation.range, newSlug.value);
-					break;
-
-				case MdReferenceKind.Link:
-					this.#replaceFragment(builder, ref, !ref.link.source.hrefFragmentRange || ref.link.href.kind === HrefKind.External ? newHeaderText : newSlug.value, existingHeader);
-					break;
+			if (ref.kind === MdReferenceKind.HtmlId) {
+				builder.replace(URI.parse(ref.location.uri), ref.htmlId.declarationLocation.range, newSlug.value);
+			} else if (ref.kind === MdReferenceKind.Link) {
+				this.#replaceFragment(builder, ref, !ref.link.source.hrefFragmentRange || ref.link.href.kind === HrefKind.External ? newHeaderText : newSlug.value);
 			}
 		}
 		return builder.getEdit();
 	}
 
-	#replaceFragment(builder: WorkspaceEditBuilder, ref: MdLinkReference, fragment: string, existingHeader: MdHeaderReference | undefined): void {
-		const source = ref.link.source;
-		const range = source.hrefFragmentRange ?? ref.location.range;
-		// Replacing the title already removes any links embedded in it.
-		if (existingHeader && ref.location.uri === existingHeader.location.uri && rangeIntersects(existingHeader.header.idDeclarationLocation.range, range)) {
+	async #editWithUpdatedAnchors(doc: ITextDocument, edits: lsp.TextEdit[], token: lsp.CancellationToken, headingRefs?: readonly MdReference[]): Promise<lsp.WorkspaceEdit | undefined> {
+		const builder = new WorkspaceEditBuilder();
+		const uri = getDocUri(doc);
+		const title = headingRefs ? edits[0].range : undefined;
+		const changes = await this.#getHeadingChanges(doc, edits, title, token);
+		if (!changes) {
 			return;
 		}
+
+		const updateLinks = (refs: readonly MdReference[], slug: string) => {
+			for (const ref of refs) {
+				if (ref.kind !== MdReferenceKind.Link) {
+					continue;
+				}
+				// The title edit already removes links embedded in it.
+				const fragment = ref.link.source.hrefFragmentRange ?? ref.location.range;
+				if (title && ref.location.uri === doc.uri && rangeIntersects(title, fragment)) {
+					continue;
+				}
+				if (!slug) {
+					this.#logger.log(LogLevel.Debug, 'RenameProvider: empty fragment would link to the document', { document: doc.uri });
+					return false;
+				}
+				this.#replaceFragment(builder, ref, slug);
+			}
+			return true;
+		};
+
+		if (changes.shifted.size) {
+			const links = await this.#referencesProvider.getLinksToHeaders(doc, [...changes.shifted.keys()], token);
+			if (token.isCancellationRequested) {
+				return;
+			}
+			for (const [header, slug] of changes.shifted) {
+				if (!updateLinks(links.get(header) ?? [], slug)) {
+					return;
+				}
+			}
+		}
+		for (const edit of edits) {
+			builder.replace(uri, edit.range, edit.newText);
+		}
+		if (headingRefs && changes.renamedSlug !== undefined && !updateLinks(headingRefs, changes.renamedSlug)) {
+			return;
+		}
+		return builder.getEdit();
+	}
+
+	async #getHeadingChanges(doc: ITextDocument, edits: lsp.TextEdit[], title: lsp.Range | undefined, token: lsp.CancellationToken) {
+		const oldToc = await this.#tableOfContentProvider.getForDocument(doc);
+		if (token.isCancellationRequested) {
+			return;
+		}
+		const shifted = new Map<TocHeaderEntry, string>();
+		let renamedSlug: string | undefined;
+		if (!oldToc.entries.length) {
+			return { shifted, renamedSlug };
+		}
+
+		// A renamed definition can also resolve other labels and change a heading's visible text.
+		const editedDoc = new InMemoryDocument(getDocUri(doc), doc.getText(), tempDocVersion);
+		editedDoc.replaceContents(editedDoc.previewEdits(edits));
+		const newToc = await TableOfContents.create(this.#parser, editedDoc, token);
+		if (token.isCancellationRequested) {
+			return;
+		}
+
+		// Walk the headings in source order. Multiple reference edits can each move later lines.
+		const lineEdits = edits.filter(edit => edit.range.start.line !== edit.range.end.line || /[\r\n]/.test(edit.newText))
+			.sort((a, b) => a.range.end.line - b.range.end.line);
+		let editIndex = 0;
+		let lineDelta = 0;
+		const mapLine = (line: number) => {
+			while (editIndex < lineEdits.length && lineEdits[editIndex].range.end.line < line) {
+				const { range, newText } = lineEdits[editIndex++];
+				lineDelta += (newText.match(/\r\n|\r|\n/g)?.length ?? 0) - (range.end.line - range.start.line);
+			}
+			return line + lineDelta;
+		};
+
+		const newHeaders = new Map(newToc.entries.map(entry => [entry.declarationLocation.range.start.line, entry]));
+		for (const header of oldToc.entries) {
+			if (header.kind !== 'header') {
+				continue;
+			}
+			const { start, end } = header.declarationLocation.range;
+			const next = newHeaders.get(mapLine(start.line));
+			// A replacement ATX heading on the same line would orphan the Setext underline.
+			if (next?.kind !== 'header' || (header.isSetext && (!next.isSetext || next.declarationLocation.range.end.line + 1 !== mapLine(end.line + 1)))) {
+				this.#logger.log(LogLevel.Debug, 'RenameProvider: rename would remove a heading', { document: doc.uri, line: start.line });
+				return;
+			}
+			if (start.line === title?.start.line) {
+				renamedSlug = next.slug.value;
+			} else if (!header.slug.equals(next.slug)) {
+				shifted.set(header, next.slug.value);
+			}
+		}
+		return { shifted, renamedSlug };
+	}
+
+	#replaceFragment(builder: WorkspaceEditBuilder, ref: MdLinkReference, fragment: string): void {
+		const source = ref.link.source;
+		const range = source.hrefFragmentRange ?? ref.location.range;
 
 		if (source.htmlAttribute) {
 			const separator = source.htmlAttribute.fragmentSeparator;
@@ -333,28 +376,28 @@ export class MdRenameProvider {
 		return builder.getEdit();
 	}
 
-	#renameReferenceLinks(allRefsInfo: MdReferencesResponse, newName: string): lsp.WorkspaceEdit {
-		const builder = new WorkspaceEditBuilder();
+	#renameReferenceLinks(document: ITextDocument, allRefsInfo: MdReferencesResponse, newName: string, token: lsp.CancellationToken) {
+		const edits: lsp.TextEdit[] = [];
 
 		for (const ref of allRefsInfo.references) {
 			if (ref.kind !== MdReferenceKind.Link) {
 				continue;
 			}
 			const { link } = ref;
-			if (link.href.kind === HrefKind.Reference && link.href.heading === 'resolved' && link.href.form !== 'full') {
+			if (link.href.kind === HrefKind.Reference && (link.href.heading === 'shortcut' || link.href.heading === 'collapsed')) {
 				// Make the label explicit so the visible heading text and its slug stay unchanged.
 				const end = link.source.range.end;
-				if (link.href.form === 'shortcut') {
-					builder.insert(link.source.resource, end, `[${newName}]`);
+				if (link.href.heading === 'shortcut') {
+					edits.push(lsp.TextEdit.insert(end, `[${newName}]`));
 				} else {
-					builder.insert(link.source.resource, translatePosition(end, { characterDelta: -1 }), newName);
+					edits.push(lsp.TextEdit.insert(translatePosition(end, { characterDelta: -1 }), newName));
 				}
 			} else {
-				builder.replace(link.source.resource, ref.location.range, newName);
+				edits.push(lsp.TextEdit.replace(ref.location.range, newName));
 			}
 		}
 
-		return builder.getEdit();
+		return this.#editWithUpdatedAnchors(document, edits, token);
 	}
 
 	async #getAllReferences(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<MdReferencesResponse | undefined> {

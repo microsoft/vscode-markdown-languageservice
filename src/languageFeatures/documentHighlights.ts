@@ -52,7 +52,7 @@ export class MdDocumentHighlightProvider {
 			}
 		}
 
-		const toc = await this.#tocProvider.getForDocument(document);
+		const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
 		if (token.isCancellationRequested) {
 			return [];
 		}

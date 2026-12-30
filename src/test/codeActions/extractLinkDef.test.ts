@@ -344,16 +344,18 @@ suite('Extract link definition code action', () => {
 	}));
 
 	test('Extract should distinguish escaped HTML from a tag after a literal backslash', withStore(async (store) => {
-		const escaped = String.raw`text \<img src=[x](cat.png)>`;
-		const html = String.raw`text \\<img src=[x](cat.png)>`;
-		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(escaped, html, '[outside](cat.png)'));
-		const expected = joinLines(String.raw`text \<img src=[x][def]>`, html, '[outside][def]', '', '[def]: cat.png');
-		const onLink = await getActions(store, doc, doc.positionAt(escaped.indexOf('cat.png')));
-		assertActiveActionCount(onLink, 1);
-		assert.strictEqual(applyActionEdit(doc, onLink[0]), expected);
-		assertActiveActionCount(await getActions(store, doc, { line: 1, character: html.indexOf('cat.png') }), 0);
-		const outside = await getActions(store, doc, { line: 2, character: 2 });
-		assert.strictEqual(applyActionEdit(doc, outside[0]), expected);
+		for (const value of ['[x](cat.png)', '"[x](cat.png)"']) {
+			const escaped = String.raw`text \<img src=${value}>`;
+			const html = String.raw`text \\<img src=${value}>`;
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(escaped, html, '[outside](cat.png)'));
+			const expected = joinLines(escaped.replace('(cat.png)', '[def]'), html, '[outside][def]', '', '[def]: cat.png');
+			const onLink = await getActions(store, doc, doc.positionAt(escaped.indexOf('cat.png')));
+			assertActiveActionCount(onLink, 1);
+			assert.strictEqual(applyActionEdit(doc, onLink[0]), expected);
+			assertActiveActionCount(await getActions(store, doc, { line: 1, character: html.indexOf('cat.png') }), 0);
+			const outside = await getActions(store, doc, { line: 2, character: 2 });
+			assert.strictEqual(applyActionEdit(doc, outside[0]), expected);
+		}
 	}));
 
 	test('Extract should neither select nor rewrite Markdown syntax in HTML attributes', withStore(async (store) => {

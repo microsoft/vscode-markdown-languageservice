@@ -107,6 +107,139 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should keep nested optional parameters in the label, not as references (#96)', async () => {
+		const text = '### [fs.openSync(path[,flags[,mode]])](https://nodejs.org/api/fs.html#fsopensyncpath-flags-mode)';
+		const links = await getLinksForText(text);
+		assertLinksEqual(links, [lsp.Range.create(0, 39, 0, 95)]);
+		assertRangeEqual(links[0].source.range, lsp.Range.create(0, 4, 0, 96));
+	});
+
+	test('Should balance label and destination delimiters without consuming the next link', async () => {
+		const links = await getLinksForText(joinLines(
+			'[a [b [c]] `]`](a(b(c)).md "see [title]")[next](next.md)',
+			'[unclosed [inner](inner.md) [broken](a(b [last](last.md)',
+			String.raw`\\[even](even.md) \\\[odd](odd.md)`,
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['a(b(c)).md', 'next.md', 'inner.md', 'last.md', 'even.md']);
+	});
+
+	test('Should keep image and reference targets inside deeply nested labels', async () => {
+		const links = await getLinksForText('[a [b [c]] ![pic [alt]](img.png)](outer.md) [a [b [c]]][missing]');
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['outer.md', 'img.png', 'missing']);
+	});
+
+	test('Should only use defined shortcuts inside the alt text of standalone and linked images', async () => {
+		const links = await getLinksForText(joinLines(
+			'![[name]](one.png) [![see [ref]](two.png)](page.md)',
+			'',
+			'[ref]: ref.md',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['one.png', 'page.md', 'two.png', 'ref', 'ref.md']);
+	});
+
+	test('Should not complete a label across Markdown blocks', async () => {
+		const links = await getLinksForText(joinLines(
+			'[before', '# Heading', '](wrong.md)',
+			'[before', '~~~', 'code', '~~~', '](wrong.md)',
+			'[same', 'paragraph](ok.md)',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['ok.md']);
+	});
+
+	test('Should not consume the next block as a destination, title or reference', async () => {
+		for (const text of [
+			'[a](\n\n[b](c(d)))',
+			'[a](file.md "start\n# [b](c(d)) end")',
+			'[a][start\n\nend] [b](c(d))',
+		]) {
+			const links = await getLinksForText(text);
+			assert.deepStrictEqual(links.filter(link => link.href.kind !== HrefKind.Reference).map(link => link.source.hrefText), ['c(d)']);
+			assert.ok(!links.some(link => link.source.range.start.line !== link.source.range.end.line));
+		}
+	});
+
+	test('Should keep titles opaque to code spans, including escaped line breaks', async () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[x](a "`") [`b`](b)',
+			'[y](c "line one\\',
+			'line two")',
+		));
+		const links = await getLinks(doc, new InMemoryWorkspace([doc]));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['a', 'b', 'c']);
+		assert.strictEqual(doc.getText(links[2].source.titleRange), '"line one\\\nline two"');
+	});
+
+	test('Should match backtick runs by length only within the same block', async () => {
+		const links = await getLinksForText(joinLines(
+			'text `` [one](one) ` [hidden](bad) ` [two](two)',
+			'',
+			'text `` [hidden](bad) ` `` [three](three)',
+			'text \\`` [hidden](bad) ` [four](four)',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['one', 'two', 'three', 'four']);
+	});
+
+	test('Should not use bracketed code or nested labels as shortcut or collapsed references', async () => {
+		const links = await getLinksForText(joinLines(
+			'Read [`arr[0]`] first. [`arr[0]`][] [`arr[0]`][array]',
+			'!['.repeat(2000) + 'x' + '][]'.repeat(2000),
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['array', 'x']);
+	});
+
+	test('Should prefer a defined inner reference and treat the following label as a shortcut', async () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[outer [IN]][missing] [x [b][c]][d] [a [b](c.md) d][ref]',
+			'',
+			'[in]: doc.md', '[c]: c.md', '[d]: d.md', '[ref]: ref.md',
+		));
+		const links = await getLinks(doc, new InMemoryWorkspace([doc]));
+		assert.deepStrictEqual(links.filter(link => link.kind === MdLinkKind.Link).map(link => doc.getText(link.source.range)),
+			['[b](c.md)', '[IN]', '[missing]', '[b][c]', '[d]', '[ref]']);
+	});
+
+	test('Should prefer a resolved reference over an overlapping inline link', async () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[a][id](one) ![b][id](two) [c][missing](three) [d [x](inner)][id](four)',
+			'',
+			'[id]: target.md',
+		));
+		const links = await getLinks(doc, new InMemoryWorkspace([doc]));
+		assert.deepStrictEqual(links.filter(link => link.kind === MdLinkKind.Link).map(link => doc.getText(link.source.range)),
+			['[missing](three)', '[x](inner)', '[id](four)', '[a][id]', '![b][id]']);
+	});
+
+	test('Should resolve chained references from the first matching pair', async () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[one][two][three] [one][three][four] ![one][two][three][four]',
+			'',
+			'[one]: one.md', '[three]: three.md', '[four]: four.md',
+		));
+		const links = await getLinks(doc, new InMemoryWorkspace([doc]));
+		const refs = links.filter(link => link.href.kind === HrefKind.Reference);
+		assert.deepStrictEqual(refs.map(link => doc.getText(link.source.range)),
+			['[two][three]', '[one][three]', '[four]', '[two][three]', '[four]']);
+		assert.deepStrictEqual(refs.map(link => doc.getText(link.source.hrefRange)),
+			['three', 'three', 'four', 'three', 'four']);
+	});
+
+	test('Should retain missing pairs and let a trailing shortcut prevent an enclosing link', async () => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(
+			'[a][missing][b][other] [![picture][img][page]](outer.md)',
+			'',
+			'[img]: image.png', '[page]: page.md',
+		));
+		const links = await getLinks(doc, new InMemoryWorkspace([doc]));
+		assert.deepStrictEqual(links.filter(link => link.kind === MdLinkKind.Link).map(link => doc.getText(link.source.range)),
+			['[a][missing]', '[b][other]', '![picture][img]', '[page]']);
+	});
+
+	test('Should treat Unicode spaces as part of the destination, not title separators', async () => {
+		const links = await getLinksForText('[a](file\u00a0"name") [b](\u2003file\u2003) [c](\tfile\u00a0\t"title")');
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['file\u00a0"name"', '\u2003file\u2003', 'file\u00a0']);
+		assert.deepStrictEqual(links.map(link => !!link.source.titleRange), [false, false, true]);
+	});
+
 	test('Should handle links with balanced parens', async () => {
 		{
 			const links = await getLinksForText('a [b](https://example.com/a()c) c');
@@ -491,6 +624,20 @@ suite('Link computer', () => {
 		]);
 	});
 
+	test('Should keep brackets inside an autolink out of the surrounding label', async () => {
+		const links = await getLinksForText(joinLines(
+			'[before <https://example.org/?q=](wrong)>',
+			'[before <https://example.org/?q=][id]>',
+			'[see <web:[inner](wrong)> here](right.md)',
+			'[outer [inner](inside.md)](<web:visible>)',
+			'',
+			'[id]: target.md',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), [
+			'right.md', 'inside.md', 'target.md', 'https://example.org/?q=](wrong)', 'https://example.org/?q=][id]', 'web:[inner](wrong)', 'web:visible',
+		]);
+	});
+
 	test('Should distinguish URI schemes from drive letters and relative filenames', async () => {
 		for (const scheme of ['x', 'git+ssh', 'web.v1', 'WEB-2']) {
 			const url = `${scheme}://example.org/doc.md`;
@@ -572,7 +719,7 @@ suite('Link computer', () => {
 		assertLinksEqual(links, []);
 	});
 
-	test.skip('Should not detect links inside inline html comments', async () => {
+	test('Should not detect links inside inline html comments', async () => {
 		// See #149678
 		const links = await getLinksForText(joinLines(
 			`text <!-- <http://example.com> --> text`,
@@ -592,6 +739,60 @@ suite('Link computer', () => {
 			`--> text`,
 		));
 		assertLinksEqual(links, []);
+	});
+
+	test('Should ignore only commented syntax, including inside link labels (#52)', async () => {
+		const links = await getLinksForText(joinLines(
+			'text <!-- ![](./foo.js) --><https://example.com><!--c-->[ref]',
+			'[visible <!-- ![hidden](./foo.js) -->](./outer.md)',
+			'text <!-- [oops -->](./foo.md)',
+			'> text <!--',
+			'> [hidden](bad.md)',
+			'> --> [ok](end.md)',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['./outer.md', 'end.md', 'ref', 'https://example.com']);
+	});
+
+	test('Should not start comments in code, escapes, titles or a previous paragraph', async () => {
+		const links = await getLinksForText(joinLines(
+			'`<!--` [one](1.md) <!-- [hidden](bad.md) -->',
+			String.raw`\<!-- [two](2.md) --> <!-- [hidden](bad.md) -->`,
+			'[three](3.md "<!--") [four](4.md) <!-- [hidden](bad.md) -->',
+			'text <!-- not closed',
+			'',
+			'[five](5.md) <!-- [hidden](bad.md) -->',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['1.md', '2.md', '3.md', '4.md', '5.md']);
+	});
+
+	test('Should give the first inline construct precedence over delimiters in its contents', async () => {
+		const links = await getLinksForText(joinLines(
+			'text <!-- ` --> [live](live.md) `code`',
+			'[title](one.md "<!-- [hidden](bad.md) -->") <!-- [hidden](bad.md) -->',
+			'`<!-- [hidden](bad.md) -->` <!-- [hidden](bad.md) -->[next](next.md)',
+			'<span title="<!--"> [ok](ok.md) <!-- [hidden](bad.md) -->',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['live.md', 'one.md', 'next.md', 'ok.md']);
+	});
+
+	test('Should distinguish HTML attribute text and escaped backticks from real comments', async () => {
+		const links = await getLinksForText(joinLines(
+			'x <i title="<!--"> [live][id] <!--',
+			'-->',
+			'Use \\`x <!-- c1 --> y\\` and <!-- [hidden](bad.md) -->',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['id']);
+	});
+
+	test('Should only treat a backslash before an HTML tag as an escape in Markdown', async () => {
+		const links = await getLinksForText(joinLines(
+			String.raw`text \<img src="[x](one.md)">`,
+			'',
+			'<div>',
+			String.raw`\<img src="two.png">`,
+			'</div>',
+		));
+		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['one.md', 'two.png']);
 	});
 
 	test('Should not mark checkboxes as links', async () => {

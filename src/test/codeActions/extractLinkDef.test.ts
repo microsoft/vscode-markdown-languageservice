@@ -351,11 +351,51 @@ suite('Extract link definition code action', () => {
 		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[a][def2]', '', '[def]: /target.md', '', '[def2]: one.md'));
 	}));
 
-	test('Extract should preserve code containing a closing reference bracket', withStore(async (store) => {
-		const code = '[foo][`foo] [fake](x)`]';
-		const doc = new InMemoryDocument(workspacePath('test.md'), `[a](x) ${code}`);
-		const actions = await getActions(store, doc, lsp.Position.create(0, 4));
-		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(`[a][def] ${code}`, '', '[def]: x'));
+	test('Extract should preserve code and comments in a possible reference label', withStore(async (store) => {
+		for (const [text, definition = ''] of [
+			['[foo][`foo] [fake](x)`]'],
+			['[][`foo] [fake](x)`]'],
+			['[foo][`foo] [fake](x)`]', '[`foo]: y'],
+			['[foo][<!--] [fake](x) -->]'],
+			['[foo][<!-- a -->] <!-- [fake](x) -->'],
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[a](x) ${text}` + (definition ? `\n\n${definition}` : ''));
+			const actions = await getActions(store, doc, lsp.Position.create(0, 4));
+			const expected = joinLines(`[a][def] ${text}`, '', ...(definition ? [definition] : []), '[def]: x');
+			assert.strictEqual(applyActionEdit(doc, actions[0]), expected);
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(doc.getText().indexOf('fake'))), 0);
+		}
+	}));
+
+	test('Extract should only combine identical destinations and titles', withStore(async (store) => {
+		for (const [target, other] of [
+			['https://example.org/a/b', '<https://example.org/a%2Fb >'],
+			['a/b', 'a%2Fb'],
+			['a.md?one', 'a.md?two'],
+			['a.md "first"', 'a.md "second"'],
+			['a.md', 'a.md "title"'],
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[a](${target}) [b](${other}) [c](${target})`);
+			const actions = await getActions(store, doc, lsp.Position.create(0, 4));
+			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(`[a][def] [b](${other}) [c][def]`, '', `[def]: ${target}`));
+		}
+	}));
+
+	test('Extract should not turn whitespace-only destinations into definitions', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), '[a](\u00a0) [b](< >) [c](test.md)');
+		assertActiveActionCount(await getActions(store, doc, lsp.Position.create(0, 4)), 0);
+		const actions = await getActions(store, doc, doc.positionAt(doc.getText().indexOf('test.md')));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[a](\u00a0) [b](< >) [c][def]', '', '[def]: test.md'));
+	}));
+
+	test('Cleanup should keep a definition extracted from a link with empty text', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), '[](./target.md)');
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(0, 4, 0, 4), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		workspace.updateDocument(doc.replaceContents(applyActionEdit(doc, actions[0])));
+		assert.strictEqual(doc.getText(), joinLines('[][def]', '', '[def]: ./target.md'));
+		assert.deepStrictEqual(await service.organizeLinkDefinitions(doc, { removeUnused: true }, noopToken), []);
 	}));
 
 	test('Extracted destinations with Unicode spaces should still resolve', withStore(async (store) => {

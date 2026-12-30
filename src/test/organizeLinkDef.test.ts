@@ -399,6 +399,13 @@ suite('Organize link definitions', () => {
 		}
 	}));
 
+	test('A bracket inside code should not resolve a partial reference label', withStore(async (store) => {
+		const body = '[live][`partial] [fake](x)`';
+		const shortcut = '[live]: target.md';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(body, '', shortcut, '[`partial]: wrong.md'));
+		assert.strictEqual(doc.previewEdits(await getOrganizeEdits(store, doc, true)), joinLines(body, '', shortcut));
+	}));
+
 	test('Should preserve the winning destination and all equivalent definitions in both modes', withStore(async (store) => {
 		const references = '[read][link] [a]';
 		const a = '[a]: a.md';

@@ -103,7 +103,9 @@ suite('Rename', () => {
 				const doc = new InMemoryDocument(workspacePath('doc.md'), `# [a](${file}#page=1)`);
 				const other = new InMemoryDocument(workspacePath('other.md'), `[b](${file}#page=2) [c](${file}) [d](${file}#page=1)`);
 				const workspace = store.add(new InMemoryWorkspace([doc, other, workspacePath('a.pdf')]));
-				const edit = await getRenameEdits(store, doc, doc.positionAt(doc.getText().indexOf('page')), 'New', workspace);
+				const position = doc.positionAt(doc.getText().indexOf('page'));
+				assert.strictEqual(await getRenameEdits(store, doc, position, '!!!', workspace), undefined);
+				const edit = await getRenameEdits(store, doc, position, 'New', workspace);
 				const changes = edit!.documentChanges!.filter(lsp.TextDocumentEdit.is);
 				assert.strictEqual(changes.length, 2);
 				for (const target of [doc, other]) {
@@ -339,6 +341,8 @@ suite('Rename', () => {
 			const parser = { ...createNewMarkdownEngine(), slugifier: { fromHeading, fromFragment: githubSlugifier.fromFragment, createBuilder: () => ({ add: fromHeading }) } };
 			const service = store.add(createLanguageService({ workspace, parser, logger: nulLogger }));
 			assert.strictEqual(await service.getRenameEdit(doc, lsp.Position.create(0, 2), 'Bar', noopToken), undefined);
+			const edit = await service.getRenameEdit(doc, lsp.Position.create(0, 2), 'FOO', noopToken);
+			assertEditsEqual(edit!, { uri: doc.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(0, 2, 0, 5), 'FOO')] });
 		}));
 
 		test('Should preserve encoded path and fragment boundaries when renaming a heading', withStore(async (store) => {
@@ -966,6 +970,47 @@ suite('Rename', () => {
 	});
 
 	suite('Reference rename', () => {
+		test('Rename should not redirect a paragraph reference to another definition', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('Read [guide][old]', '[old]: /guide.md', '', '[new key]: /other.md'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			assert.strictEqual(await getRenameEdits(store, doc, { line: 0, character: 14 }, 'New  Key', workspace), undefined);
+		}));
+
+		test('Rename should enforce the reference label limit in Unicode code points', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# [old]', '', '[old]: /guide.md'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = lsp.Position.create(2, 2);
+			for (const char of ['x', '\u{1F600}']) {
+				const key = char.repeat(999);
+				const edit = await getRenameEdits(store, doc, position, key, workspace);
+				const change = edit?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), joinLines(`# [old][${key}]`, '', `[${key}]: /guide.md`));
+				assert.strictEqual(await getRenameEdits(store, doc, position, key + char, workspace), undefined);
+			}
+		}));
+
+		test('Rename should not let code or HTML cross a reference boundary', withStore(async (store) => {
+			for (const [body, key] of [['# [ref] `tail`', 'a`b'], ['[foo *bar [baz][ref]*][ref]', 'a`b'], ['[ref] -->', 'a<!--']]) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(body, '', '[ref]: /uri'));
+				const workspace = store.add(new InMemoryWorkspace([doc]));
+				assert.strictEqual(await getRenameEdits(store, doc, { line: 2, character: 2 }, key, workspace), undefined, body);
+			}
+		}));
+
+		test('Rename should allow delimiters that leave references intact', withStore(async (store) => {
+			for (const [body, key] of [['[ref]', 'a`b'], ['# [ref][]', 'a`b`'], ['[ref] [ref]', 'a\\`b'], ['[ref]', '<i>']]) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(body, '', '[ref]: /uri'));
+				const workspace = store.add(new InMemoryWorkspace([doc]));
+				const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+				const change = (await service.getRenameEdit(doc, { line: 2, character: 2 }, key, noopToken))?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change), key);
+				workspace.updateDocument(doc.replaceContents(doc.previewEdits(change.edits)));
+				const target = await service.getDefinition(doc, doc.positionAt(doc.getText().indexOf(key)), noopToken);
+				assert.ok(lsp.Location.is(target) && target.range.start.line === 2, key);
+			}
+		}));
+
 		test('Rename in a heading should ignore a definition-like paragraph continuation', withStore(async (store) => {
 			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 				'# See [Guide]', '', '[jump](#see-guide)', '', 'Paragraph', '[Guide]: /home',

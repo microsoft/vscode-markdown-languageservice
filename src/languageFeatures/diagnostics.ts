@@ -258,7 +258,7 @@ export class DiagnosticComputer {
 
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Reference
-				&& !definitions.lookup(link.href.ref)
+				&& (link.href.heading === 'unresolved' || !definitions.lookup(link.href.ref))
 				&& !ignoreLabel(link.href.ref)
 			) {
 				yield {

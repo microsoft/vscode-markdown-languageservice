@@ -11,9 +11,10 @@ import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { noopToken } from '../util/cancellation.js';
+import { URI } from '../util/vscodeUri.js';
 import { IWorkspace } from '../workspace.js';
 import { createNewMarkdownEngine } from './engine.js';
-import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { InMemoryNotebookWorkspace, InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { assertRangeEqual, DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
@@ -38,6 +39,26 @@ function assertHighlightsEqual(actualHighlights: readonly lsp.DocumentHighlight[
 }
 
 suite('Document highlights', () => {
+	test('Line and top-of-file highlights should not load sibling notebook cells', withStore(async (store) => {
+		const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+		const doc = new InMemoryDocument(uri.with({ fragment: 'one' }), joinLines('[a](#L3)', '[b](#3)', '[c](#)', '[d](#target)'));
+		const sibling = new InMemoryDocument(uri.with({ fragment: 'two' }), '# Target');
+		const workspace = store.add(new InMemoryNotebookWorkspace([doc, sibling]));
+		const opened = new Set<string>();
+		const open = workspace.openMarkdownDocument.bind(workspace);
+		workspace.openMarkdownDocument = uri => {
+			opened.add(uri.toString());
+			return open(uri);
+		};
+		for (const line of [0, 2]) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: 5 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => doc.getText(h.range)), line === 0 ? ['#L3', '#3'] : ['#']);
+		}
+		assert.strictEqual(opened.size, 0);
+		await getDocumentHighlights(store, doc, { line: 3, character: 6 }, workspace);
+		assert.ok(opened.has(sibling.uri));
+	}));
+
 	test('Should distinguish an exact file from its Markdown sibling for paths and fragments', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[one](<a#Foo.Bar>)', '[two](a.md#foobar)', '[three](a#foobar)'));
 		const md = new InMemoryDocument(workspacePath('a.md'), '# FooBar');

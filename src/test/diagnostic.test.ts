@@ -55,6 +55,13 @@ suite('Diagnostic Computer', () => {
 		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), [lsp.Range.create(0, 20, 0, 23)]);
 	}));
 
+	test('A definition in prose should only satisfy a body reference, not an unresolved heading image', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'# Project [![Build][img]](read.md)', '', 'See [build][img]', '[img]: build.svg',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc, workspacePath('read.md'), workspacePath('build.svg')]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), [lsp.Range.create(0, 20, 0, 23)]);
+	}));
 
 	test('Should not return any diagnostics for empty document', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(

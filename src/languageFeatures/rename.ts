@@ -10,9 +10,9 @@ import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser } from '../parser.js';
 import { ISlugifier } from '../slugify.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
-import { HrefKind, InternalHref, MdLink, MdLinkKind, MdLinkSource } from '../types/documentLink.js';
+import { getReferenceLabelMatches, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource } from '../types/documentLink.js';
 import { InMemoryDocument, tempDocVersion } from '../types/inMemoryDocument.js';
-import { arePositionsEqual, translatePosition } from '../types/position.js';
+import { arePositionsEqual, comparePosition, translatePosition } from '../types/position.js';
 import { rangeContains, rangeIntersects } from '../types/range.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../util/editBuilder.js';
@@ -29,6 +29,11 @@ import { MdHeaderReference, MdHtmlIdReference, MdLinkReference, MdReference, MdR
 export interface MdReferencesResponse {
 	readonly references: readonly MdReference[];
 	readonly triggerRef: MdReference;
+}
+
+function previewEdits(document: ITextDocument, edits: lsp.TextEdit[]) {
+	const preview = new InMemoryDocument(getDocUri(document), document.getText(), tempDocVersion);
+	return preview.replaceContents(preview.previewEdits(edits));
 }
 
 /** Match winning ids in source order, allowing a retained id to move within a replaced title. */
@@ -279,8 +284,8 @@ export class MdRenameProvider {
 		}
 
 		const builder = new WorkspaceEditBuilder();
-		if (parseLocationInfoFromFragment(newSlug.value) && allRefsInfo.references.some(ref => ref.kind === MdReferenceKind.Link)) {
-			this.#logger.log(LogLevel.Debug, 'RenameProvider: fragment would point to a line number');
+		if (!newSlug.value || parseLocationInfoFromFragment(newSlug.value)) {
+			this.#logger.log(LogLevel.Debug, 'RenameProvider: fragment would point to the top of the file or a line number');
 			return;
 		}
 		for (const ref of allRefsInfo.references) {
@@ -309,14 +314,16 @@ export class MdRenameProvider {
 				if (changes.title && isSameResource(ref.link.source.resource, uri) && rangeIntersects(changes.title.range, fragment)) {
 					continue;
 				}
-				const slug = checkOnly && ref.link.href.kind === HrefKind.Internal ? ref.link.href.fragment : target?.slug.value;
-				if (!slug || changes.newToc.lookByLink({ fragment: slug, isAngleBracketLink: ref.link.source.isAngleBracketLink }) !== target) {
+				const { isAngleBracketLink } = ref.link.source;
+				if (target && ref.link.href.kind === HrefKind.Internal && changes.newToc.lookByLink({ fragment: ref.link.href.fragment, isAngleBracketLink }) === target) {
+					continue;
+				}
+				const slug = target?.slug.value;
+				if (checkOnly || !slug || changes.newToc.lookByLink({ fragment: slug, isAngleBracketLink }) !== target) {
 					this.#logger.log(LogLevel.Debug, 'RenameProvider: rename would remove or redirect a linked anchor', { document: doc.uri });
 					return false;
 				}
-				if (!checkOnly) {
-					this.#replaceFragment(builder, ref, slug);
-				}
+				this.#replaceFragment(builder, ref, slug);
 			}
 			return true;
 		};
@@ -355,8 +362,7 @@ export class MdRenameProvider {
 
 		const uri = getDocUri(doc).toString();
 		// A renamed definition can also resolve other labels and change a heading's visible text.
-		const editedDoc = new InMemoryDocument(getDocUri(doc), doc.getText(), tempDocVersion);
-		editedDoc.replaceContents(editedDoc.previewEdits(edits));
+		const editedDoc = previewEdits(doc, edits);
 		const preview = await TableOfContents.create(this.#parser, editedDoc, token, { includeHtmlIds: true });
 		const newToc = await this.#tableOfContentProvider.getForContainingDoc(doc, token, { includeHtmlIds: true }, preview);
 		if (token.isCancellationRequested) {
@@ -478,13 +484,14 @@ export class MdRenameProvider {
 			this.#logger.log(LogLevel.Debug, 'RenameProvider: invalid reference label', { document: document.uri });
 			return;
 		}
-		const definition = allRefsInfo.references.find(ref => ref.isDefinition);
-		if (definition?.kind === MdReferenceKind.Link && definition.link.kind === MdLinkKind.Definition && !definition.link.isInParagraph) {
-			const existing = await this.#referencesProvider.getBlockDefinition(document, newName);
+		const declaration = allRefsInfo.references.find(ref => ref.isDefinition);
+		const definition = declaration?.kind === MdReferenceKind.Link && declaration.link.kind === MdLinkKind.Definition ? declaration.link : undefined;
+		if (definition) {
+			const existing = await this.#referencesProvider.getLinkDefinition(document, newName);
 			if (token.isCancellationRequested) {
 				return;
 			}
-			if (existing && existing !== definition.link) {
+			if (existing && existing !== definition) {
 				this.#logger.log(LogLevel.Debug, 'RenameProvider: reference label already defined', { document: document.uri });
 				return;
 			}
@@ -501,7 +508,41 @@ export class MdRenameProvider {
 			edits.push(explicit ?? lsp.TextEdit.replace(ref.location.range, newName));
 		}
 
+		// A code span or HTML token can consume a closing bracket even in a syntactically valid key.
+		if (definition && /[`<]/.test(newName) && !await this.#preservesReferenceBindings(document, edits, definition, newName, token)) {
+			this.#logger.log(LogLevel.Debug, 'RenameProvider: reference would lose its definition', { document: document.uri });
+			return;
+		}
 		return this.#editWithUpdatedAnchors(document, edits, token);
+	}
+
+	async #preservesReferenceBindings(document: ITextDocument, edits: lsp.TextEdit[], definition: MdLinkDefinition, newName: string, token: lsp.CancellationToken) {
+		const preview = previewEdits(document, edits);
+		const links = await new MdLinkComputer(this.#parser, this.#workspace).getAllLinks(preview, token);
+		const renamed = new LinkDefinitionSet(links).lookup(newName);
+		if (token.isCancellationRequested || !renamed || renamed.isInParagraph !== definition.isInParagraph) {
+			return false;
+		}
+
+		const matches = new Set<number>();
+		for (const { range } of getReferenceLabelMatches(links, renamed)) {
+			matches.add(preview.offsetAt(range.start));
+		}
+		const padding = newName.search(/[^ \t]/);
+		let delta = 0;
+		for (const edit of edits.slice().sort((a, b) => comparePosition(a.range.start, b.range.start))) {
+			const start = document.offsetAt(edit.range.start);
+			const offset = start + delta;
+			if (arePositionsEqual(edit.range.start, definition.ref.range.start)) {
+				if (offset !== preview.offsetAt(renamed.ref.range.start)) {
+					return false;
+				}
+			} else if (!matches.has(offset + edit.newText.indexOf(newName) + padding)) {
+				return false;
+			}
+			delta += edit.newText.length - (document.offsetAt(edit.range.end) - start);
+		}
+		return true;
 	}
 
 	async #getAllReferences(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<MdReferencesResponse | undefined> {

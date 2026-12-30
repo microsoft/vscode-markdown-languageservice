@@ -39,7 +39,8 @@ const definitionLabelPattern = new RegExp(r`^((?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=
 const completeLabelPattern = new RegExp(r`^${referenceLabel}$`);
 
 export function isValidReferenceLabel(label: string): boolean {
-	return !isEmptyOrWhitespace(label) && !label.includes('\0') && completeLabelPattern.test(label);
+	// CommonMark counts Unicode code points, not UTF-16 code units.
+	return /^.{1,999}$/su.test(label) && !isEmptyOrWhitespace(label) && !label.includes('\0') && completeLabelPattern.test(label);
 }
 
 function quoteDepth(prefix: string): number {

@@ -3,8 +3,11 @@
 ## Unreleased
 - Preserve Markdown heading syntax and update links to duplicate headings when renaming in lists, block quotes, and multiline Setext headings.
 - Preserve heading text when renaming reference links, reject invalid or conflicting labels, and keep unresolved heading text from linking to prose.
+- Reject oversized reference labels and renames that lose their binding to code, HTML or a conflicting definition in prose.
+- Report unresolved heading references even when a paragraph contains a definition-like line.
+- Preserve working custom heading fragments on rename and reject empty replacement fragments.
 - Ignore HTML ids in rendered image labels, Markdown link destinations, titles and reference keys, and distinguish top-of-file links from empty headings.
-- Highlight equivalent line and column references together without matching similarly named headings.
+- Highlight equivalent line and column references together without matching similarly named headings or scanning sibling notebook cells.
 - Keep diagnostics, highlights and renames aligned with navigation across notebook cells, extensionless paths, line numbers and angle-bracket links.
 - Refresh rename locations after edits to other documents and preserve reference links when renaming HTML ids inside their labels.
 - Cancel renames that would remove a heading or redirect a link to a different heading, HTML id or line number.

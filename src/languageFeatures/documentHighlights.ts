@@ -66,9 +66,10 @@ export class MdDocumentHighlightProvider {
 					}
 					return token.isCancellationRequested ? [] : highlights;
 				}
-				const toc = resource && await this.#tocProvider.getForLink(resource, token);
+				const location = parseLocationInfoFromFragment(fragment);
+				const toc = resource && fragment && !location ? await this.#tocProvider.getForLink(resource, token) : undefined;
 				const anchor = toc?.lookByLink({ fragment, isAngleBracketLink: link.source.isAngleBracketLink });
-				return this.#getAnchorHighlights(document, links, { target, toc, anchor, fragment }, token);
+				return this.#getAnchorHighlights(document, links, { target, toc, anchor, fragment, location }, token);
 			}
 		}
 
@@ -86,9 +87,9 @@ export class MdDocumentHighlightProvider {
 		toc: TableOfContents | undefined;
 		anchor: TocEntry | undefined;
 		fragment?: string;
+		location?: lsp.Range;
 	}, token: lsp.CancellationToken) {
-		const { target, toc, anchor, fragment } = selection;
-		const location = fragment && parseLocationInfoFromFragment(fragment);
+		const { target, toc, anchor, fragment, location } = selection;
 		const highlights: lsp.DocumentHighlight[] = [];
 		if (anchor && anchor.declarationLocation.uri === getDocUri(document).toString()) {
 			highlights.push({ range: anchor.declarationLocation.range, kind: lsp.DocumentHighlightKind.Write });

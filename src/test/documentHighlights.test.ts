@@ -68,6 +68,18 @@ suite('Document highlights', () => {
 		}
 	}));
 
+	test('Should highlight equivalent line ranges only in the same file', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[a](#L3) [b](#l3) [c](#3) [d](#3,1) [e](#L3,2) [f](other.md#3)',
+			'[a](#L3-L4) [b](#l3-l4) [c](#3-4) [d](#3,1-4,1) [e](#3-4,2)',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const [line, expected] of [['#L3', '#l3', '#3', '#3,1'], ['#L3-L4', '#l3-l4', '#3-4', '#3,1-4,1']].entries()) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: 6 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => doc.getText(h.range)), expected);
+		}
+	}));
+
 	test('Should highlight the id and not its enclosing reference label or a similar heading', withStore(async (store) => {
 		const label = '[Title <span id="foo.bar"></span>]';
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(`# ${label}`, '# FooBar', '', `${label}: guide.md`, '', '[id](<#foo.bar>) [title](#foobar)'));

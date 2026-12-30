@@ -261,6 +261,27 @@ suite('Rename', () => {
 			assert.strictEqual(doc.previewEdits(change.edits), joinLines('# Next', '', links, '', '[jump](<#next>)'));
 		}));
 
+		test('Navigation and rename should ignore HTML ids only in rendered image labels', withStore(async (store) => {
+			const label = '[<span id="foo.bar"></span>]';
+			for (const [syntax, visible] of [
+				[`!${label}(image.png)`, false], [`!${label}[img]`, false], [`!${label}[]`, false], [`!${label}`, false],
+				[`${label}(page.md)`, true], [`!${label}[missing]`, true],
+			] as const) {
+				const text = joinLines('# FooBar', '', syntax, '', '[jump](<#foo.bar>)', '', '[img]: image.png', `${label}: image.png`);
+				const doc = new InMemoryDocument(workspacePath('doc.md'), text);
+				const workspace = store.add(new InMemoryWorkspace([doc]));
+				const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+				const pos = lsp.Position.create(4, 10);
+				const definition = await service.getDefinition(doc, pos, noopToken);
+				assert.ok(lsp.Location.is(definition), syntax);
+				assert.strictEqual(definition.range.start.line, visible ? 2 : 0, syntax);
+				const change = (await service.getRenameEdit(doc, pos, 'Next', noopToken))?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change), syntax);
+				const expected = visible ? text.replace('foo.bar', 'next') : text.replace('FooBar', 'Next');
+				assert.strictEqual(doc.previewEdits(change.edits), expected.replace('#foo.bar', '#next'), syntax);
+			}
+		}));
+
 		test('Rename should treat HTML in a full reference key as part of the key', withStore(async (store) => {
 			const key = '<span id="anchor"></span>';
 			const doc = new InMemoryDocument(workspacePath('doc.md'), `[text][${key}]\n\n[${key}]: dest.md`);
@@ -1016,6 +1037,22 @@ suite('Rename', () => {
 			}
 			assert.strictEqual(await getRenameEdits(store, doc, lsp.Position.create(0, 2), 'old', workspace), undefined);
 			assert.ok(await getRenameEdits(store, doc, lsp.Position.create(0, 2), 'new  label', workspace));
+		}));
+
+		test('Reference rename should require a single valid label and respect escapes', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# [Guide]', '', '[New]: other.md', '[Guide]: guide.md'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			for (const line of [0, 3]) {
+				const pos = lsp.Position.create(line, 3);
+				for (const key of ['New]Name', 'New[Name', 'New\\', 'New\\\\]Name', 'New\nName', ' \t', '^note']) {
+					assert.strictEqual(await getRenameEdits(store, doc, pos, key, workspace), undefined, key);
+				}
+				for (const key of ['New\\]Name', 'New\\\\']) {
+					const change = (await getRenameEdits(store, doc, pos, key, workspace))?.documentChanges?.[0];
+					assert.ok(lsp.TextDocumentEdit.is(change));
+					assert.strictEqual(doc.previewEdits(change.edits), joinLines(`# [Guide][${key}]`, '', '[New]: other.md', `[${key}]: guide.md`));
+				}
+			}
 		}));
 
 		test('Reference rename should not redirect linked ids or convert anchors into line links', withStore(async (store) => {

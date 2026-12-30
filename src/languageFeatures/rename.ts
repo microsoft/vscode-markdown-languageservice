@@ -16,6 +16,7 @@ import { arePositionsEqual, translatePosition } from '../types/position.js';
 import { rangeContains, rangeIntersects } from '../types/range.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
 import { WorkspaceEditBuilder } from '../util/editBuilder.js';
+import { isValidReferenceLabel } from '../util/linkDefinitions.js';
 import { escapeHtmlAttribute } from '../util/mdBuilder.js';
 import { escapeForAngleBracketLink, hasExternalScheme, needsAngleBracketLink, resolveInternalDocumentLink } from '../util/mdLinks.js';
 import { computeRelativePath, isSameResource, parseLocationInfoFromFragment } from '../util/path.js';
@@ -473,6 +474,10 @@ export class MdRenameProvider {
 	}
 
 	async #renameReferenceLinks(document: ITextDocument, allRefsInfo: MdReferencesResponse, newName: string, token: lsp.CancellationToken) {
+		if (!isValidReferenceLabel(newName)) {
+			this.#logger.log(LogLevel.Debug, 'RenameProvider: invalid reference label', { document: document.uri });
+			return;
+		}
 		const definition = allRefsInfo.references.find(ref => ref.isDefinition);
 		if (definition?.kind === MdReferenceKind.Link && definition.link.kind === MdLinkKind.Definition && !definition.link.isInParagraph) {
 			const existing = await this.#referencesProvider.getBlockDefinition(document, newName);

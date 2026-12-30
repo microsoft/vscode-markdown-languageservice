@@ -291,14 +291,17 @@ export class TableOfContents {
 		const { noLinkRanges, definitions, labels, hasDefinition } = scanLinks(document, tokens);
 		const hidden = definitions.filter(def => !def.isInParagraph).map(def => def.range);
 		for (const label of labels) {
-			if (label.invalidated) {
+			if (label.invalidated || (!label.image && !label.target && !label.referenceEnd)) {
 				continue;
 			}
-			// Tags in visible labels are HTML. Destinations, titles and resolved reference keys are not.
-			if (label.target) {
-				hidden.push(lsp.Range.create(document.positionAt(label.target.start), document.positionAt(label.target.end)));
-			} else if (label.referenceEnd && label.reference && label.reference.offset > label.close && hasDefinition(label.reference.text)) {
-				hidden.push(lsp.Range.create(document.positionAt(label.close + 1), document.positionAt(label.referenceEnd)));
+			if (!label.target && !(label.reference && hasDefinition(label.reference.text))) {
+				continue;
+			}
+			// Images render their labels as alt text. Only ordinary link labels can emit HTML.
+			const start = label.image ? label.start : label.close + 1;
+			const end = label.target?.end ?? label.referenceEnd ?? label.close + 1;
+			if (start < end) {
+				hidden.push(lsp.Range.create(document.positionAt(start), document.positionAt(end)));
 			}
 		}
 		return noLinkRanges.concatInline(hidden);

@@ -7,9 +7,9 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
 import { getReferenceLabelMatches, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
-import { modifyRange, rangeContains } from '../types/range.js';
+import { areRangesEqual, modifyRange, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
-import { isSameResource } from '../util/path.js';
+import { isSameResource, parseLocationInfoFromFragment } from '../util/path.js';
 import { URI } from '../util/vscodeUri.js';
 import { createTargetMatcher, IWorkspace, statLinkToMarkdownFile, tryAppendMarkdownFileExtension } from '../workspace.js';
 import { MdWorkspaceInfoCache } from '../workspaceCache.js';
@@ -88,6 +88,7 @@ export class MdDocumentHighlightProvider {
 		fragment?: string;
 	}, token: lsp.CancellationToken) {
 		const { target, toc, anchor, fragment } = selection;
+		const location = fragment && parseLocationInfoFromFragment(fragment);
 		const highlights: lsp.DocumentHighlight[] = [];
 		if (anchor && anchor.declarationLocation.uri === getDocUri(document).toString()) {
 			highlights.push({ range: anchor.declarationLocation.range, kind: lsp.DocumentHighlightKind.Write });
@@ -103,8 +104,13 @@ export class MdDocumentHighlightProvider {
 				continue;
 			}
 			if (!anchor && link.href.fragment !== fragment) {
-				// Preserve case-insensitive matching for unavailable files, without guessing a heading slug.
-				if (toc || link.href.fragment.toLowerCase() !== fragment?.toLowerCase()) {
+				if (location) {
+					const other = parseLocationInfoFromFragment(link.href.fragment);
+					if (!other || !areRangesEqual(location, other)) {
+						continue;
+					}
+				} else if (toc || link.href.fragment.toLowerCase() !== fragment?.toLowerCase()) {
+					// Only match unresolved fragments case-insensitively for unavailable files.
 					continue;
 				}
 			}

@@ -1283,6 +1283,18 @@ suite('Link provider', () => {
 		await assertFileLinkTarget(doc, new InMemoryWorkspace([]), uri);
 	});
 
+	test('Should not link heading text to a definition inside prose', async () => {
+		const links = await getLinksForFile(joinLines(
+			'# See [Guide] and [Real]', '', 'See [Guide]', '[Guide]: guide.md', '', '[Real]: real.md',
+		));
+		assertLinksEqual(links, [
+			lsp.Range.create(0, 19, 0, 23),
+			lsp.Range.create(2, 5, 2, 10),
+			lsp.Range.create(3, 9, 3, 17),
+			lsp.Range.create(5, 8, 5, 15),
+		]);
+	});
+
 	test('Should preserve parsed HTML fragments and reference definition targets', async () => {
 		const doc = new InMemoryDocument(testFile, joinLines(
 			'<a href="file.pdf&#35;page=3">pdf</a>',

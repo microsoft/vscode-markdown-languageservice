@@ -642,7 +642,7 @@ export class MdLinkProvider extends Disposable {
 				// We only render reference links in the editor if they are actually defined.
 				// This matches how reference links are rendered by markdown-it.
 				const def = definitionSet.lookup(link.href.ref);
-				if (!def || def.href.kind === HrefKind.Unresolved) {
+				if (link.href.heading === 'unresolved' || !def || def.href.kind === HrefKind.Unresolved) {
 					return undefined;
 				}
 

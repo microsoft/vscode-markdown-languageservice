@@ -9,6 +9,7 @@ import { MdLinkDefinition, ReferenceLinkMap } from '../types/documentLink.js';
 import { translatePosition } from '../types/position.js';
 import { getLine, ITextDocument } from '../types/textDocument.js';
 import { NoLinkRanges } from './noLinkRanges.js';
+import { isEmptyOrWhitespace, r } from './string.js';
 
 export interface ScannedDefinition {
 	readonly isInParagraph: boolean;
@@ -33,7 +34,13 @@ function stripAngleBrackets(link: string) {
 }
 
 // Scan labels independently so a rejected destination cannot consume the next line's label.
-const definitionLabelPattern = /^((?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*)\[(?!\^)((?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:/gm;
+const referenceLabel = r`(?!\^)(?:\\[^\r\n]|[^\[\]\\\r\n])+`;
+const definitionLabelPattern = new RegExp(r`^((?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*)\[(${referenceLabel})\]:`, 'gm');
+const completeLabelPattern = new RegExp(r`^${referenceLabel}$`);
+
+export function isValidReferenceLabel(label: string): boolean {
+	return !isEmptyOrWhitespace(label) && !label.includes('\0') && completeLabelPattern.test(label);
+}
 
 function quoteDepth(prefix: string): number {
 	return prefix.replace(/[^>]/g, '').length;

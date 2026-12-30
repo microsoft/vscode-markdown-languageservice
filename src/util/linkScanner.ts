@@ -6,6 +6,7 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { Token } from '../parser.js';
 import { ITextDocument } from '../types/textDocument.js';
+import { scanLinkDefinitions } from './linkDefinitions.js';
 import { NoLinkRanges } from './noLinkRanges.js';
 
 export function isEscaped(text: string, offset: number): boolean {
@@ -225,7 +226,7 @@ function indexBackticks(text: string, start: number): Map<number, number[]> {
 	return runs;
 }
 
-export function getLinkBlocks(tokens: readonly Token[]) {
+function getLinkBlocks(tokens: readonly Token[]) {
 	const blockStarts = new Set<number>();
 	for (const token of tokens) {
 		if (token.map) {
@@ -240,12 +241,15 @@ export function getLinkBlocks(tokens: readonly Token[]) {
 }
 
 /** Consume code, HTML and destinations in source order so their contents cannot open new constructs. */
-export function scanLinks(document: ITextDocument, tokens: readonly Token[], { ranges: blocks, blockStarts } = getLinkBlocks(tokens), hasDefinition: (ref: string) => boolean = () => false) {
+export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
+	const { ranges: blocks, blockStarts } = getLinkBlocks(tokens);
+	const definitions = scanLinkDefinitions(document, tokens, blocks, blockStarts);
+	const { hasDefinition } = definitions;
 	const text = document.getText();
 	const labels: Label[] = [];
 	const autoLinks = findAutoLinks(document, blocks);
 	if (!text.includes('[') && !text.includes('`') && !text.includes('<!--')) {
-		return { labels, autoLinks, noLinkRanges: blocks };
+		return { labels, autoLinks, noLinkRanges: blocks, ...definitions };
 	}
 
 	const html: InlineHtml[] = [];
@@ -426,5 +430,5 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[], { r
 		label.close = start;
 		resolveLabel(label, hasDefinition);
 	}
-	return { labels, autoLinks, noLinkRanges: blocks.concatInline(ranges) };
+	return { labels, autoLinks, noLinkRanges: blocks.concatInline(ranges), ...definitions };
 }

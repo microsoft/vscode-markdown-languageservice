@@ -986,6 +986,19 @@ suite('Path completions', () => {
 			assertCompletionsEqual(completions, []);
 		}));
 
+		test('Should resolve overlapping references before excluding HTML ids in code spans', withStore(async (store) => {
+			const completions = await getCompletionsAtCursorForFileContents(store, workspacePath('new.md'), joinLines(
+				`[](#${CURSOR}`,
+				'',
+				'[a][id](`x) <span id="hidden"></span> x`',
+				'',
+				'[a][id](`x) y` <span id="real"></span> `z',
+				'',
+				'[id]: target.md',
+			));
+			assertCompletionsEqual(completions, [{ label: '#real' }]);
+		}));
+
 		test('Should return html id alongside headers', withStore(async (store) => {
 			const completions = await getCompletionsAtCursorForFileContents(store, workspacePath('new.md'), joinLines(
 				`[](#${CURSOR}`,

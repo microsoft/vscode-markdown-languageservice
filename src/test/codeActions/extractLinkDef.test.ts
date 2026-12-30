@@ -381,6 +381,15 @@ suite('Extract link definition code action', () => {
 		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replaceAll(/(\[(?:live|real)\])\(x\)/g, '$1[def]') + '\n\n[def]: x');
 	}));
 
+	test('Extract should keep tab-indented list comments intact and include links after the close', withStore(async (store) => {
+		for (const prefix of ['- ', '1. ']) {
+			const text = `${prefix}[live](x) <!--\n\t[fake](x) --> [real](x)`;
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const actions = await getActions(store, doc, doc.positionAt(text.indexOf('live')));
+			assert.strictEqual(applyActionEdit(doc, actions[0]), `${prefix}[live][def] <!--\n\t[fake](x) --> [real][def]\n\n[def]: x`);
+		}
+	}));
+
 	test('Extract should preserve code and comments in a possible reference label', withStore(async (store) => {
 		for (const [text, definition = ''] of [
 			['[foo][`foo] [fake](x)`]'],

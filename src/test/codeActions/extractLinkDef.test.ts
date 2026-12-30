@@ -5,6 +5,7 @@
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../../config.js';
+import { createLanguageService } from '../../index.js';
 import { MdExtractLinkDefinitionCodeActionProvider } from '../../languageFeatures/codeActions/extractLinkDef.js';
 import { MdLinkProvider } from '../../languageFeatures/documentLinks.js';
 import { MdTableOfContentsProvider } from '../../tableOfContents.js';
@@ -15,7 +16,7 @@ import { InMemoryWorkspace } from '../inMemoryWorkspace.js';
 import { nulLogger } from '../nulLogging.js';
 import { applyActionEdit, DisposableStore, joinLines, withStore, workspacePath } from '../util.js';
 
-async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position): Promise<lsp.CodeAction[]> {
+async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: lsp.Position, end = pos): Promise<lsp.CodeAction[]> {
 	const workspace = store.add(new InMemoryWorkspace([doc]));
 	const engine = createNewMarkdownEngine();
 	const config = getLsConfiguration({});
@@ -23,7 +24,7 @@ async function getActions(store: DisposableStore, doc: InMemoryDocument, pos: ls
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkProvider = store.add(new MdLinkProvider(config, engine, workspace, tocProvider, nulLogger));
 	const provider = new MdExtractLinkDefinitionCodeActionProvider(linkProvider);
-	return provider.getActions(doc, lsp.Range.create(pos, pos), lsp.CodeActionContext.create([], undefined, undefined), noopToken);
+	return provider.getActions(doc, lsp.Range.create(pos, end), lsp.CodeActionContext.create([], undefined, undefined), noopToken);
 }
 
 function assertActiveActionCount(actions: readonly lsp.CodeAction[], expectedCount: number) {
@@ -311,6 +312,189 @@ suite('Extract link definition code action', () => {
 			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[text][def]', '', html, '', '[def]: <https://example.com>'));
 		}
 		assertActiveActionCount(await getActions(store, doc, { line: 2, character: 15 }), 0);
+	}));
+
+	test('Extract should not fall back to the enclosing link from an HTML attribute', withStore(async (store) => {
+		for (const image of ['<img src="cat.png">', `<img src='cat.png'>`, '<img src=cat.png>']) {
+			const text = `[${image}](page.md)`;
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const start = text.indexOf('cat.png');
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(start + 1)), 0);
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(start), doc.positionAt(start + 'cat.png'.length)), 0);
+
+			const expected = joinLines(`[${image}][def]`, '', '[def]: page.md');
+			const onTarget = await getActions(store, doc, doc.positionAt(text.indexOf('page.md')));
+			const onLink = await getActions(store, doc, doc.positionAt(0), doc.positionAt(text.length));
+			assert.strictEqual(applyActionEdit(doc, onTarget[0]), expected);
+			assert.strictEqual(applyActionEdit(doc, onLink[0]), expected);
+		}
+	}));
+
+	test('Extract should respect a block definition without workspace folders', withStore(async (store) => {
+		const text = joinLines('[a][ID](one.md) [b](two.md)', '', '[id]: /target.md');
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const links = await service.getDocumentLinks(doc, noopToken);
+		assert.deepStrictEqual(links.map(link => doc.getText(link.range)), ['two.md']);
+
+		const pos = doc.positionAt(text.indexOf('one.md'));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(pos, pos), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		assertActiveActionCount(actions, 0);
+	}));
+
+	test('Extract should reserve unresolved labels without workspace folders', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines('[a](one.md)', '', '[def]: /target.md'));
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(0, 4, 0, 4), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[a][def2]', '', '[def]: /target.md', '', '[def2]: one.md'));
+	}));
+
+	test('Extract should protect duplicate attribute values without hiding the enclosing target', withStore(async (store) => {
+		const text = '[<img src="first.png" src="second.png" alt="a" alt="b">](page.md)';
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		for (const value of ['first.png', 'second.png', '"b"']) {
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf(value) + 1)), 0);
+		}
+		const actions = await getActions(store, doc, doc.positionAt(text.indexOf('page.md')));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replace('(page.md)', '[def]\n\n[def]: page.md'));
+	}));
+
+	test('Extract should preserve comments after an unresolved image invalidates a link', withStore(async (store) => {
+		const text = '[live](x) [outer ![[inner](i)]](o "<i>") <!-- [fake](x) -->';
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf('o "'))), 0);
+		const actions = await getActions(store, doc, doc.positionAt(2));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replace('(x)', '[def]') + '\n\n[def]: x');
+	}));
+
+	test('Extract should preserve comments in table cells with escaped pipes', withStore(async (store) => {
+		const text = joinLines('[live](x)', '', '| A | B |', '|---|---|',
+			'| <!-- a\\|b [fake](x) --> | [real](x) |',
+			'| <span title="a\\|b">text</span> | <!-- [later](x) --> |');
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		for (const value of ['fake', 'later']) {
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf(value))), 0);
+		}
+		const actions = await getActions(store, doc, doc.positionAt(2));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replaceAll(/(\[(?:live|real)\])\(x\)/g, '$1[def]') + '\n\n[def]: x');
+	}));
+
+	test('Extract should keep tab-indented list comments intact and include links after the close', withStore(async (store) => {
+		for (const prefix of ['- ', '1. ']) {
+			const text = `${prefix}[live](x) <!--\n\t[fake](x) --> [real](x)`;
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			const actions = await getActions(store, doc, doc.positionAt(text.indexOf('live')));
+			assert.strictEqual(applyActionEdit(doc, actions[0]), `${prefix}[live][def] <!--\n\t[fake](x) --> [real][def]\n\n[def]: x`);
+		}
+	}));
+
+	test('Extract should preserve code and comments in a possible reference label', withStore(async (store) => {
+		for (const [text, definition = ''] of [
+			['[foo][`foo] [fake](x)`]'],
+			['[][`foo] [fake](x)`]'],
+			['[foo][`foo] [fake](x)`]', '[`foo]: y'],
+			['[foo][<!--] [fake](x) -->]'],
+			['[foo][<!-- a -->] <!-- [fake](x) -->'],
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[a](x) ${text}` + (definition ? `\n\n${definition}` : ''));
+			const actions = await getActions(store, doc, lsp.Position.create(0, 4));
+			const expected = joinLines(`[a][def] ${text}`, '', ...(definition ? [definition] : []), '[def]: x');
+			assert.strictEqual(applyActionEdit(doc, actions[0]), expected);
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(doc.getText().indexOf('fake'))), 0);
+		}
+	}));
+
+	test('Extract should only combine identical destinations and titles', withStore(async (store) => {
+		for (const [target, other] of [
+			['https://example.org/a/b', '<https://example.org/a%2Fb >'],
+			['a/b', 'a%2Fb'],
+			['a.md?one', 'a.md?two'],
+			['a.md "first"', 'a.md "second"'],
+			['a.md', 'a.md "title"'],
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[a](${target}) [b](${other}) [c](${target})`);
+			const actions = await getActions(store, doc, lsp.Position.create(0, 4));
+			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(`[a][def] [b](${other}) [c][def]`, '', `[def]: ${target}`));
+		}
+	}));
+
+	test('Extract should not turn whitespace-only destinations into definitions', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), '[a](\u00a0) [b](< >) [c](test.md)');
+		assertActiveActionCount(await getActions(store, doc, lsp.Position.create(0, 4)), 0);
+		const actions = await getActions(store, doc, doc.positionAt(doc.getText().indexOf('test.md')));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[a](\u00a0) [b](< >) [c][def]', '', '[def]: test.md'));
+	}));
+
+	test('Cleanup should keep a definition extracted from a link with empty text', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('test.md'), '[](./target.md)');
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(0, 4, 0, 4), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		workspace.updateDocument(doc.replaceContents(applyActionEdit(doc, actions[0])));
+		assert.strictEqual(doc.getText(), joinLines('[][def]', '', '[def]: ./target.md'));
+		assert.deepStrictEqual(await service.organizeLinkDefinitions(doc, { removeUnused: true }, noopToken), []);
+	}));
+
+	test('Extracted destinations with Unicode spaces should still resolve', withStore(async (store) => {
+		for (const href of ['https://example.org/a\u00a0b', '/url\u00a0"title"']) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), `[a](${href})`);
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+			const actions = await service.getCodeActions(doc, lsp.Range.create(0, 4, 0, 4), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+			workspace.updateDocument(doc.replaceContents(applyActionEdit(doc, actions[0])));
+			assert.deepStrictEqual((await service.getDocumentLinks(doc, noopToken)).map(link => doc.getText(link.range)), ['def', href]);
+		}
+	}));
+
+	test('Extract should protect unresolved HTML attributes without workspace folders', withStore(async (store) => {
+		const text = '[<img src="/cat.png">](page.md)';
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+		const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+		const links = await service.getDocumentLinks(doc, noopToken);
+		assert.deepStrictEqual(links.map(link => doc.getText(link.range)), ['page.md']);
+
+		const pos = doc.positionAt(text.indexOf('cat.png'));
+		const actions = await service.getCodeActions(doc, lsp.Range.create(pos, pos), { diagnostics: [], only: [lsp.CodeActionKind.RefactorExtract] }, noopToken);
+		assertActiveActionCount(actions, 0);
+	}));
+
+	test('Extract should distinguish escaped HTML from a tag after a literal backslash', withStore(async (store) => {
+		for (const value of ['[x](cat.png)', '"[x](cat.png)"']) {
+			const escaped = String.raw`text \<img src=${value}>`;
+			const html = String.raw`text \\<img src=${value}>`;
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(escaped, html, '[outside](cat.png)'));
+			const expected = joinLines(escaped.replace('(cat.png)', '[def]'), html, '[outside][def]', '', '[def]: cat.png');
+			const onLink = await getActions(store, doc, doc.positionAt(escaped.indexOf('cat.png')));
+			assertActiveActionCount(onLink, 1);
+			assert.strictEqual(applyActionEdit(doc, onLink[0]), expected);
+			assertActiveActionCount(await getActions(store, doc, { line: 1, character: html.indexOf('cat.png') }), 0);
+			const outside = await getActions(store, doc, { line: 2, character: 2 });
+			assert.strictEqual(applyActionEdit(doc, outside[0]), expected);
+		}
+	}));
+
+	test('Extract should neither select nor rewrite Markdown syntax in HTML attributes', withStore(async (store) => {
+		for (const [html, href] of [
+			['text <img src=other.png> <img src=[x](cat.png)> <img src="[x](cat.png)">', 'cat.png'],
+			['text <a href=<https://example.com>>link</a>', 'https://example.com'],
+			['text <img alt="<https://example.com>"> <i title="<https://example.com>">', 'https://example.com'],
+		]) {
+			const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(html, `[outside](${href})`));
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(html.indexOf(href))), 0);
+			const actions = await getActions(store, doc, { line: 1, character: 2 });
+			assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines(html, '[outside][def]', '', `[def]: ${href}`));
+		}
+	}));
+
+	test('Extract should treat HTML inside a Markdown title as text', withStore(async (store) => {
+		const target = `page.md '<img src="cat.png">'`;
+		const text = `[link](${target})`;
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		const actions = await getActions(store, doc, doc.positionAt(text.indexOf('cat.png')));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[link][def]', '', `[def]: ${target}`));
 	}));
 
 	test('Extract should extract entire autolink', withStore(async (store) => {

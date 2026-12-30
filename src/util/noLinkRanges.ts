@@ -9,8 +9,6 @@ import { comparePosition, isBefore } from '../types/position.js';
 import { ITextDocument } from '../types/textDocument.js';
 import { maxLspUInt } from './number.js';
 
-const inlineCodePattern = /(?<!`)(`+)((?:.+?|.*?(?:(?:\r?\n).+?)*?)(?:\r?\n)?\1)(?!`)/gm;
-
 // Nested links and code spans can overlap. Never extend the original source ranges.
 function mergeRanges(ranges: lsp.Range[]): lsp.Range[] {
 	if (ranges.length < 2) {
@@ -34,7 +32,7 @@ function contains(ranges: readonly lsp.Range[], position: lsp.Position): boolean
 	let high = ranges.length;
 	while (low < high) {
 		const mid = (low + high) >>> 1;
-		if (isBefore(ranges[mid].end, position)) {
+		if (!isBefore(position, ranges[mid].end)) {
 			low = mid + 1;
 		} else {
 			high = mid;
@@ -44,7 +42,7 @@ function contains(ranges: readonly lsp.Range[], position: lsp.Position): boolean
 }
 
 export class NoLinkRanges {
-	public static compute(tokens: readonly Token[], document: ITextDocument): NoLinkRanges {
+	public static fromBlocks(tokens: readonly Token[]): NoLinkRanges {
 		const ranges: lsp.Range[] = [];
 		const htmlBlocks: lsp.Range[] = [];
 		for (const { type, map } of tokens) {
@@ -53,13 +51,6 @@ export class NoLinkRanges {
 				target.push(lsp.Range.create(map[0], 0, map[1] - 1, maxLspUInt));
 			}
 		}
-		const text = document.getText();
-		for (const match of text.matchAll(inlineCodePattern)) {
-			const startOffset = match.index ?? 0;
-			const startPosition = document.positionAt(startOffset);
-			ranges.push(lsp.Range.create(startPosition, document.positionAt(startOffset + match[0].length)));
-		}
-
 		return new NoLinkRanges(mergeRanges(ranges), mergeRanges(htmlBlocks));
 	}
 
@@ -73,6 +64,10 @@ export class NoLinkRanges {
 
 	contains(position: lsp.Position, excludeType?: 'html_block'): boolean {
 		return contains(this.#ranges, position) || (!excludeType && contains(this.#htmlBlocks, position));
+	}
+
+	containsOffset(document: ITextDocument, offset: number): boolean {
+		return !!(this.#ranges.length || this.#htmlBlocks.length) && this.contains(document.positionAt(offset));
 	}
 
 	concatInline(inlineRanges: readonly lsp.Range[]): NoLinkRanges {

@@ -12,6 +12,7 @@ import { ISlug, ISlugifier } from './slugify.js';
 import { getDocUri, getLine, ITextDocument } from './types/textDocument.js';
 import { Disposable } from './util/dispose.js';
 import { getHtmlAttributeValueRange } from './util/html.js';
+import { scanLinks } from './util/linkScanner.js';
 import { NoLinkRanges } from './util/noLinkRanges.js';
 import { ResourceMap } from './util/resourceMap.js';
 import { IWorkspace } from './workspace.js';
@@ -288,7 +289,9 @@ export class TableOfContents {
 		}
 
 		const docUri = getDocUri(document);
-		const noLinkRanges = NoLinkRanges.compute(tokens, document);
+		const noLinkRanges = text.includes('`') || text.includes('<!--')
+			? scanLinks(document, tokens).noLinkRanges
+			: NoLinkRanges.fromBlocks(tokens);
 
 		const entries: TocHtmlIdEntry[] = [];
 		const existingSlugs = new Set<string>();

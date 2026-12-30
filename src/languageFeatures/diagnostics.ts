@@ -9,7 +9,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink.js';
+import { HrefKind, InternalHref, MdLink, MdLinkDefinition, MdLinkKind, MdLinkSource, ReferenceLinkMap } from '../types/documentLink.js';
 import { modifyRange } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { Disposable, IDisposable } from '../util/dispose.js';
@@ -185,7 +185,7 @@ export class DiagnosticComputer {
 	}> {
 		this.#logger.log(LogLevel.Debug, 'DiagnosticComputer.compute', { document: doc.uri, version: doc.version });
 
-		const { links, definitions } = await this.#linkProvider.getLinks(doc);
+		const { links, hasDefinition } = await this.#linkProvider.getLinks(doc);
 		const statCache = new ResourceMap<{ readonly exists: boolean }>();
 		if (token.isCancellationRequested) {
 			return { links, diagnostics: [], statCache };
@@ -202,7 +202,7 @@ export class DiagnosticComputer {
 		const diagnostics = (await Promise.all([
 			this.#validateFileLinks(options, links, statCache, ignorePath, token),
 			this.#validateFragmentLinks(doc, options, links, ignorePath, token),
-			Array.from(this.#validateReferenceLinks(options, links, definitions, ignoreLabel)),
+			Array.from(this.#validateReferenceLinks(options, links, hasDefinition, ignoreLabel)),
 			Array.from(this.#validateUnusedLinkDefinitions(options, links)),
 			Array.from(this.#validateDuplicateLinkDefinitions(options, links)),
 		])).flat();
@@ -257,7 +257,7 @@ export class DiagnosticComputer {
 		return diagnostics;
 	}
 
-	*#validateReferenceLinks(options: DiagnosticOptions, links: readonly MdLink[], definitions: LinkDefinitionSet, ignoreLabel: (label: string) => boolean): Iterable<lsp.Diagnostic> {
+	*#validateReferenceLinks(options: DiagnosticOptions, links: readonly MdLink[], hasDefinition: (ref: string) => boolean, ignoreLabel: (label: string) => boolean): Iterable<lsp.Diagnostic> {
 		const severity = toSeverity(options.validateReferences);
 		if (typeof severity === 'undefined') {
 			return [];
@@ -265,7 +265,7 @@ export class DiagnosticComputer {
 
 		for (const link of links) {
 			if (link.href.kind === HrefKind.Reference
-				&& !definitions.lookup(link.href.ref)
+				&& !hasDefinition(link.href.ref)
 				&& !ignoreLabel(link.href.ref)
 			) {
 				yield {

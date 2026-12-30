@@ -8,15 +8,16 @@ import { HTMLElement, parse } from 'node-html-parser';
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
-import { IMdParser, Token } from '../parser.js';
+import { IMdParser } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind } from '../types/documentLink.js';
+import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { arePositionsEqual, comparePosition, isBefore, translatePosition } from '../types/position.js';
 import { rangeIntersects } from '../types/range.js';
-import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
+import { ITextDocument, getDocUri } from '../types/textDocument.js';
 import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
 import { findHtmlFragmentSeparator, getHtmlLinkAttributes } from '../util/html.js';
+import { AutoLink, InlineTarget, isEscaped, Label, scanLinks } from '../util/linkScanner.js';
 import { hasExternalScheme, resolveInternalDocumentLink } from '../util/mdLinks.js';
 import { NoLinkRanges } from '../util/noLinkRanges.js';
 import { parseLocationInfoFromFragment } from '../util/path.js';
@@ -60,20 +61,21 @@ function createHref(
 
 function createMdLink(
 	document: ITextDocument,
-	targetText: string,
-	preHrefText: string,
-	rawLink: string,
-	matchIndex: number,
-	fullMatch: string,
-	titleMatch: string | undefined,
+	start: number,
+	target: InlineTarget,
 	workspace: IWorkspace,
 ): MdLink | undefined {
+	const rawLink = document.getText().slice(target.hrefStart, target.hrefEnd);
 	const isAngleBracketLink = rawLink.startsWith('<');
-	const link = stripAngleBrackets(rawLink);
+	const link = isAngleBracketLink ? rawLink.slice(1, -1) : rawLink;
+	const destination = link.trim();
+	if (!destination) {
+		return;
+	}
 
 	let linkTarget: ExternalHref | InternalHref | undefined;
 	try {
-		linkTarget = createHref(getDocUri(document), link, workspace);
+		linkTarget = createHref(getDocUri(document), destination, workspace);
 	} catch {
 		return undefined;
 	}
@@ -81,29 +83,19 @@ function createMdLink(
 		return undefined;
 	}
 
-	const pre = targetText + preHrefText;
-	const linkStartOffset = matchIndex;
-	const linkStart = document.positionAt(linkStartOffset);
-	const linkEnd = document.positionAt(linkStartOffset + fullMatch.length);
-
-	const targetStart = document.positionAt(linkStartOffset + targetText.length);
+	const linkStart = document.positionAt(start);
+	const linkEnd = document.positionAt(target.end);
+	const targetStart = document.positionAt(target.start);
 	const targetRange: lsp.Range = { start: targetStart, end: linkEnd };
 
-	const hrefStartOffset = linkStartOffset + pre.length + (isAngleBracketLink ? 1 : 0);
+	const hrefStartOffset = target.hrefStart + (isAngleBracketLink ? 1 : 0);
 	const hrefStart = document.positionAt(hrefStartOffset);
 	const hrefEnd = document.positionAt(hrefStartOffset + link.length);
 	const hrefRange: lsp.Range = { start: hrefStart, end: hrefEnd };
 
-	let titleRange: lsp.Range | undefined;
-	if (titleMatch) {
-		const indexOfTitleInLink = fullMatch.indexOf(titleMatch, pre.length + rawLink.length);
-		if (indexOfTitleInLink >= 0) {
-			const titleStartOffset = linkStartOffset + indexOfTitleInLink;
-			titleRange = lsp.Range.create(
-				document.positionAt(titleStartOffset),
-				document.positionAt(titleStartOffset + titleMatch.length));
-		}
-	}
+	const titleRange = target.title
+		? lsp.Range.create(document.positionAt(target.title[0]), document.positionAt(target.title[1]))
+		: undefined;
 
 	return {
 		kind: MdLinkKind.Link,
@@ -144,109 +136,6 @@ function getLinkSourceFragmentInfo(document: ITextDocument, href: string, range:
 	};
 }
 
-const angleBracketLinkRe = /^<(.*)>$/;
-
-/**
- * Used to strip brackets from the markdown link
- *
- * <http://example.com> will be transformed to http://example.com
-*/
-function stripAngleBrackets(link: string) {
-	return link.replace(angleBracketLinkRe, '$1');
-}
-
-/**
- * Matches `[text](link)` or `[text](<link>)`
- */
-const linkPattern = new RegExp(
-	r`(?<!\\)` + // Must not start with escape
-
-	// text
-	r`(!?\[` + // open prefix match -->
-	/**/r`(?:` +
-	/*****/r`[^\[\]\\]|` + // Non-bracket chars, or...
-	/*****/r`\\.|` + // Escaped char, or...
-	/*****/r`\[[^\[\]]*\]` + // Matched bracket pair
-	/**/r`)*` +
-	r`\])` + // <-- close prefix match
-
-	// Destination
-	r`(\(\s*)` + // Pre href
-	/**/r`(` +
-	/*****/r`[^\s\(\)\<](?:[^\s\(\)]|\([^\s\(\)]*?\))*|` + // Link without whitespace, or...
-	/*****/r`<(?:\\[<>]|[^<>])+>` + // In angle brackets
-	/**/r`)` +
-
-	// Title
-	/**/r`\s*(?<title>"[^"]*"|'[^']*'|\([^\(\)]*\))?\s*` +
-	r`\)`,
-	'g');
-
-/**
-* Matches `[text][ref]` or `[shorthand]` or `[shorthand][]`
-*/
-const referenceLinkPattern = new RegExp(
-	r`(?<![\]\\])` + // Must not start with another bracket
-	r`(?:` +
-
-	// [text][ref] or [text][]
-	/**/r`(?<prefix>` + // Start link prefix
-	/****/r`!?` + // Optional image ref
-	/****/r`\[(?<text>(?:` +// Link text
-	/******/r`\\.|` + // escaped character, or...
-	/******/r`[^\[\]\\]|` + // non bracket char, or...
-	/******/r`\[[^\[\]]*\]` + // matched bracket pair
-	/****/`)*)\]` + // end link  text
-	/****/r`\[` + // Start of link def
-	/**/r`)` + // end link prefix
-	/**/r`(?<ref>(?:[^\\\]]|\\.)*?)\]` + // link def
-
-	/**/r`|` +
-
-	// [shorthand] but not [!shorthand]
-	/****/r`\[(?!\!)[ \t\r\n]*(?<shorthand>(?:\\.|[^\[\]\n\\])+?)[ \t\r\n]*\]` +
-	r`)` +
-	r`(?![\(])`,  // Must not be followed by a paren to avoid matching normal links
-	'gm');
-
-// Only spaces, tabs and line endings are padding in a reference label.
-const unpaddedReferenceLabel = /[^ \t\r\n](?:.*[^ \t\r\n])?/s;
-
-/**
- * Matches `<http://example.com>`
- */
-const autoLinkPattern = /(?<!\\)<([a-z][a-z\d+.-]{1,31}:[^<>\s]*)>/gi;
-
-// Scan labels independently so a rejected destination cannot consume the next line's label.
-const definitionLabelPattern = /^([ \t>]*)(?:([-+*]|\d{1,9}[.)])[ \t]+)?\[(?!\^)((?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:/gm;
-
-function quoteDepth(prefix: string): number {
-	return prefix.replace(/[^>]/g, '').length;
-}
-
-function getDefinitionTitleRange(document: ITextDocument, text: string, destinationEnd: number, blockStarts: ReadonlySet<number>, depth: number): lsp.Range | undefined {
-	const titlePattern = /(?:[\t ]*\r?\n[\t >]*|[\t ]+)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))(?=[\t ]*$)/msy;
-	titlePattern.lastIndex = destinationEnd;
-	const match = titlePattern.exec(text);
-	if (!match) {
-		return undefined;
-	}
-
-	// A blank line or a new Markdown block interrupts a title, even if a closing quote follows.
-	const end = document.positionAt(titlePattern.lastIndex);
-	for (let line = document.positionAt(destinationEnd).line + 1; line <= end.line; ++line) {
-		const content = getLine(document, line);
-		const prefix = /^[\t >]*/.exec(content)![0];
-		// Inside the title an extra '>' can be literal text. A new quote block
-		// would have its own token, even if it started at a deeper nesting level.
-		const markers = quoteDepth(prefix);
-		if (blockStarts.has(line) || markers < depth || (markers === depth && prefix.length === content.length)) {
-			return undefined;
-		}
-	}
-	return lsp.Range.create(document.positionAt(titlePattern.lastIndex - match[1].length), end);
-}
-
 /**
  * The place a document link links to.
  */
@@ -271,87 +160,141 @@ export class MdLinkComputer {
 		this.#workspace = workspace;
 	}
 
-	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken): Promise<MdLink[]> {
+	public async getAllLinks(document: ITextDocument, token: lsp.CancellationToken, metadata?: LinkMetadata): Promise<MdLink[]> {
 		const tokens = await this.#tokenizer.tokenize(document);
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
-		const { definitions, noLinkRanges } = this.#getLinkDefinitions(document, tokens);
-		const htmlLinks = Array.from(this.#getHtmlLinks(document, noLinkRanges));
+		const nestedAttributes = metadata?.nestedAttributes;
+		const { labels, autoLinks: autoLinkRanges, noLinkRanges: codeRanges, definitions, excluded, hasDefinition } = scanLinks(document, tokens);
+		const noLinkRanges = codeRanges.concatInline(excluded);
+		const offsets: number[] | undefined = nestedAttributes && (labels.length || autoLinkRanges.length) ? [] : undefined;
+		const htmlLinks = document.getText().includes('<') ? this.#getHtmlLinks(document, noLinkRanges, offsets) : [];
 		const attributes = htmlLinks.map(link => link.source.hrefRange);
 		const markdownRanges = noLinkRanges.concatInline(attributes);
-		const inlineLinks = Array.from(this.#getInlineLinks(document, markdownRanges));
-		// HTML and autolinks may occur in the label, but not the destination or title.
-		const targets = noLinkRanges.concatInline(inlineLinks.map(link => link.source.targetRange));
-		const referenceRanges = markdownRanges.concatInline(inlineLinks.map(link => link.source.range));
-		const links = [...inlineLinks, ...this.#getReferenceLinks(document, referenceRanges)];
-		const autoLinks = Array.from(this.#getAutoLinks(document, targets.concatInline(attributes)));
-		const html = htmlLinks.filter(link => !targets.contains(link.source.hrefRange.start, 'html_block'));
+		if (metadata) {
+			metadata.hasBlockDefinition = hasDefinition;
+		}
+		const { inlineLinks, references } = this.#getMarkdownLinks(document, labels, markdownRanges);
+		const links = inlineLinks.concat(references);
+		let autoLinks: MdLink[] = [];
+		let html: MdLink[] = [];
+		if (autoLinkRanges.length || htmlLinks.length || offsets?.length) {
+			// HTML and autolinks may occur in the label, but not the destination or title.
+			const targets = noLinkRanges.concatInline(inlineLinks.map(link => link.source.targetRange));
+			autoLinks = Array.from(this.#getAutoLinks(document, autoLinkRanges, targets.concatInline(attributes)));
+			html = htmlLinks.filter(link => !targets.contains(link.source.hrefRange.start, 'html_block'));
+			if (nestedAttributes && offsets?.length) {
+				const overlapsInline = linkOverlapChecker(document, inlineLinks);
+				const overlapsAuto = linkOverlapChecker(document, autoLinks);
+				for (let i = 0; i < offsets.length; i += 2) {
+					const start = offsets[i];
+					const end = offsets[i + 1];
+					if ((overlapsInline(start, end) || overlapsAuto(start, end)) && !targets.contains(document.positionAt(start), 'html_block')) {
+						nestedAttributes.push(start, end);
+					}
+				}
+			}
+		}
 		// Definitions are in document order, but rendered links are grouped by kind.
 		const renderedRanges = definitions.some(def => def.isInParagraph)
 			? [...links, ...autoLinks, ...html].map(link => link.source.range).sort((a, b) => comparePosition(a.start, b.start))
 			: [];
 		let linkIndex = 0;
-		for (const def of definitions) {
-			if (def.isInParagraph) {
-				while (linkIndex < renderedRanges.length && isBefore(renderedRanges[linkIndex].end, def.source.range.start)) {
+		const docUri = getDocUri(document);
+		for (const { isInParagraph, container, ref, range, isAngleBracketLink, linkText, hrefRange, titleRange } of definitions) {
+			if (isInParagraph) {
+				if (codeRanges.contains(range.start)) {
+					continue;
+				}
+				while (linkIndex < renderedRanges.length && isBefore(renderedRanges[linkIndex].end, range.start)) {
 					++linkIndex;
 				}
-				if (linkIndex < renderedRanges.length && rangeIntersects(renderedRanges[linkIndex], def.source.range)) {
+				if (linkIndex < renderedRanges.length && rangeIntersects(renderedRanges[linkIndex], range)) {
 					continue;
 				}
 			}
-			links.push(def);
+			const target = createHref(docUri, linkText.trim(), this.#workspace);
+			if (!target) {
+				continue;
+			}
+			links.push({
+				kind: MdLinkKind.Definition,
+				isInParagraph,
+				container,
+				source: {
+					isAngleBracketLink,
+					hrefText: linkText,
+					resource: docUri,
+					range,
+					targetRange: hrefRange,
+					hrefRange,
+					...getLinkSourceFragmentInfo(document, linkText, hrefRange),
+					titleRange,
+				},
+				ref,
+				href: target,
+			});
 		}
 		return links.concat(autoLinks, html);
 	}
 
-	*#getInlineLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
-		const text = document.getText();
-		for (const match of text.matchAll(linkPattern)) {
-			const linkTextIncludingBrackets = match[1];
-			const matchLinkData = createMdLink(document, linkTextIncludingBrackets, match[2], match[3], match.index ?? 0, match[0], match.groups?.['title'], this.#workspace);
-			if (matchLinkData && !noLinkRanges.contains(matchLinkData.source.hrefRange.start)) {
-				yield matchLinkData;
-
-				// Also check for images in link text
-				if (/\![\[\(]/.test(linkTextIncludingBrackets)) {
-					const linkText = linkTextIncludingBrackets.slice(1, -1);
-					const startOffset = (match.index ?? 0) + 1;
-					for (const innerMatch of linkText.matchAll(linkPattern)) {
-						const innerData = createMdLink(document, innerMatch[1], innerMatch[2], innerMatch[3], startOffset + (innerMatch.index ?? 0), innerMatch[0], innerMatch.groups?.['title'], this.#workspace);
-						if (innerData && !noLinkRanges.contains(innerData.source.hrefRange.start)) {
-							yield innerData;
-						}
-					}
-
-					yield* this.#getReferenceLinksInText(document, linkText, startOffset, noLinkRanges);
-				}
+	#getMarkdownLinks(document: ITextDocument, labels: readonly Label[], noLinkRanges: NoLinkRanges) {
+		const inlineLinks: MdLink[] = [];
+		const references: MdLink[] = [];
+		let labelEnd = 0;
+		let nestedReference = false;
+		for (const label of labels) {
+			const { start, close, target } = label;
+			if (close < 0 || label.invalidated || (label.unresolved && (label.requiresDefinition || start < labelEnd)) || noLinkRanges.containsOffset(document, start)) {
+				continue;
 			}
+			if (target) {
+				if (noLinkRanges.containsOffset(document, target.hrefStart)) {
+					continue;
+				}
+				const link = createMdLink(document, start, target, this.#workspace);
+				if (link) {
+					inlineLinks.push(link);
+				}
+			} else {
+				const link = this.#getReferenceLink(document, label);
+				if (!link) {
+					continue;
+				}
+				nestedReference ||= start < labelEnd;
+				references.push(link);
+			}
+			labelEnd = Math.max(labelEnd, close);
 		}
+		// Image references precede the reference enclosing them.
+		if (nestedReference) {
+			references.sort((a, b) => comparePosition(a.source.range.end, b.source.range.end));
+		}
+		return { inlineLinks, references };
 	}
 
-	*#getAutoLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
+	*#getAutoLinks(document: ITextDocument, ranges: readonly AutoLink[], noLinkRanges: NoLinkRanges): Iterable<MdLink> {
 		const text = document.getText();
 		const docUri = getDocUri(document);
-		for (const match of text.matchAll(autoLinkPattern)) {
-			const linkOffset = (match.index ?? 0);
-			const linkStart = document.positionAt(linkOffset);
-			const hrefStart = translatePosition(linkStart, { characterDelta: 1 });
-			if (noLinkRanges.contains(hrefStart)) {
+		for (const { start, end } of ranges) {
+			const linkStart = document.positionAt(start);
+			if (noLinkRanges.contains(linkStart)) {
 				continue;
 			}
 
-			const link = match[1];
+			const linkEnd = translatePosition(linkStart, { characterDelta: end - start });
+			const hrefRange = {
+				start: translatePosition(linkStart, { characterDelta: 1 }),
+				end: translatePosition(linkEnd, { characterDelta: -1 }),
+			};
+			const link = text.slice(start + 1, end - 1);
 			const linkTarget = createHref(docUri, link, this.#workspace);
 			if (linkTarget?.kind !== HrefKind.External) {
 				continue;
 			}
 
-			const linkEnd = translatePosition(linkStart, { characterDelta: match[0].length });
-			const hrefEnd = translatePosition(hrefStart, { characterDelta: link.length });
-			const hrefRange = { start: hrefStart, end: hrefEnd };
 			yield {
 				kind: MdLinkKind.AutoLink,
 				href: linkTarget,
@@ -369,243 +312,138 @@ export class MdLinkComputer {
 		}
 	}
 
-	#getReferenceLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
+	#getReferenceLink(document: ITextDocument, { start, close, referenceEnd, reference }: Label): MdLink | undefined {
+		if (!reference) {
+			return;
+		}
 		const text = document.getText();
-		return this.#getReferenceLinksInText(document, text, 0, noLinkRanges);
+		const open = text[start] === '!' ? start + 1 : start;
+		const { offset, text: ref } = reference;
+		const explicit = offset > close;
+		const linkStart = document.positionAt(start);
+		if (!referenceEnd) {
+			// Footnote definitions and list checkboxes are not reference links.
+			if (ref.startsWith('^') && text[close + 1] === ':') {
+				return;
+			}
+			if (open === start && /^x$/i.test(ref) && /^\s*[-*+]\s*$/.test(text.slice(start - linkStart.character, start))) {
+				return;
+			}
+		}
+
+		const range = { start: linkStart, end: document.positionAt(referenceEnd ?? close + 1) };
+		const hrefRange = { start: document.positionAt(offset), end: document.positionAt(offset + ref.length) };
+		return {
+			kind: MdLinkKind.Link,
+			source: {
+				isAngleBracketLink: false,
+				hrefText: ref,
+				hrefPathText: ref,
+				hrefPathRange: hrefRange,
+				resource: getDocUri(document),
+				range,
+				targetRange: !referenceEnd ? range : lsp.Range.create(
+					document.positionAt(explicit ? close + 1 : open),
+					explicit ? range.end : document.positionAt(close + 1)
+				),
+				hrefRange,
+				hrefFragmentRange: undefined,
+				titleRange: undefined,
+			},
+			href: { kind: HrefKind.Reference, ref }
+		};
 	}
 
-	*#getReferenceLinksInText(document: ITextDocument, text: string, startingOffset: number, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
-		for (const match of text.matchAll(referenceLinkPattern)) {
-			if (!match.groups) {
-				continue;
-			}
-
-			const linkStartOffset = startingOffset + (match.index ?? 0);
-			const linkStart = document.positionAt(linkStartOffset);
-			if (noLinkRanges.contains(linkStart)) {
-				continue;
-			}
-
-			const { ref, prefix, shorthand, text: label } = match.groups;
-			const explicitRef = ref && unpaddedReferenceLabel.exec(ref)?.[0];
-			const reference = explicitRef || unpaddedReferenceLabel.exec(shorthand ?? label)?.[0];
-			if (!reference) {
-				continue;
-			}
-			const isImage = match[0].startsWith('!');
-			if (explicitRef && !isImage) {
-				if (!label) {
-					continue;
-				}
-				yield* this.#getReferenceLinksInText(document, label, linkStartOffset + 1, noLinkRanges);
-			} else if (shorthand) {
-				const line = getLine(document, linkStart.line);
-				// Footnote definitions and list checkboxes are not reference links.
-				if (reference.startsWith('^') && line[linkStart.character + match[0].length] === ':') {
-					continue;
-				}
-				const checkboxMatch = line.match(/^\s*[\-\*\+]\s*\[x\]/i);
-				if (checkboxMatch && linkStart.character < checkboxMatch[0].length) {
-					continue;
-				}
-			}
-
-			const targetStart = explicitRef ? prefix.length - 1 : isImage ? 1 : 0;
-			const offset = linkStartOffset + match[0].indexOf(reference, targetStart + 1);
-			const range = { start: linkStart, end: document.positionAt(linkStartOffset + match[0].length) };
-			const hrefRange = { start: document.positionAt(offset), end: document.positionAt(offset + reference.length) };
-			yield {
-				kind: MdLinkKind.Link,
-				source: {
-					isAngleBracketLink: false,
-					hrefText: reference,
-					hrefPathText: reference,
-					hrefPathRange: hrefRange,
-					resource: getDocUri(document),
-					range,
-					targetRange: shorthand ? range : lsp.Range.create(
-						document.positionAt(linkStartOffset + targetStart),
-						explicitRef ? range.end : document.positionAt(linkStartOffset + prefix.length - 1)
-					),
-					hrefRange,
-					hrefFragmentRange: undefined,
-					titleRange: undefined, // TODO: support title
-				},
-				href: {
-					kind: HrefKind.Reference,
-					ref: reference,
-				}
-			};
-		}
-	}
-
-	#getLinkDefinitions(document: ITextDocument, tokens: readonly Token[]) {
-		const codeRanges = NoLinkRanges.compute(tokens, document);
-		const text = document.getText();
-		const docUri = getDocUri(document);
-		let definitions: MdLinkDefinition[] = [];
-		const excluded: lsp.Range[] = [];
-		const paragraphLabels: { text: string; range: lsp.Range }[] = [];
-		const blockStarts = new Set<number>();
-		const renderedBlocks: { start: number; end: number; type: string }[] = [];
-		for (const token of tokens) {
-			if (token.map) {
-				blockStarts.add(token.map[0]);
-				if (token.type === 'paragraph_open' || token.type === 'heading_open' || token.type === 'tr_open') {
-					renderedBlocks.push({ start: token.map[0], end: token.map[1], type: token.type });
-				}
-			}
-		}
-		let block = 0;
-		const destinationPattern = /[\t \u00a0]*(?:\r?\n([\t >\u00a0]*))?([^\s<]\S*|<(?:\\[^\r\n]|[^<>\\\r\n])*>)/y;
-		let lastDefinitionLine = -1;
-		for (const label of text.matchAll(definitionLabelPattern)) {
-			const linkStart = document.positionAt(label.index);
-			if (linkStart.line <= lastDefinitionLine || codeRanges.contains(linkStart)) {
-				continue;
-			}
-			while (block < renderedBlocks.length && renderedBlocks[block].end <= linkStart.line) {
-				++block;
-			}
-			const rendered = renderedBlocks[block];
-			const [, prefix, listMarker, reference] = label;
-			const isInParagraph = !!rendered && rendered.start <= linkStart.line;
-			if (isInParagraph) {
-				if (rendered.type !== 'paragraph_open') {
-					continue;
-				}
-				if (!listMarker) {
-					paragraphLabels.push({ text: reference, range: lsp.Range.create(linkStart, document.positionAt(label.index + label[0].length - 1)) });
-				}
-			}
-
-			destinationPattern.lastIndex = label.index + label[0].length;
-			const destination = destinationPattern.exec(text);
-			if (!destination) {
-				continue;
-			}
-
-			const destinationEnd = destinationPattern.lastIndex;
-			const [, continuation, rawLinkText] = destination;
-			const depth = quoteDepth(prefix);
-			const isAngleBracketLink = angleBracketLinkRe.test(rawLinkText);
-			const linkText = stripAngleBrackets(rawLinkText);
-			const hrefStart = document.positionAt(destinationEnd - rawLinkText.length + (isAngleBracketLink ? 1 : 0));
-			const hrefEnd = translatePosition(hrefStart, { characterDelta: linkText.length });
-			const hrefRange = { start: hrefStart, end: hrefEnd };
-
-			if (continuation !== undefined && (quoteDepth(continuation) !== depth || blockStarts.has(hrefStart.line))) {
-				continue;
-			}
-			const titleRange = getDefinitionTitleRange(document, text, destinationEnd, blockStarts, depth);
-			if (!titleRange && getLine(document, hrefEnd.line).slice(hrefEnd.character + (isAngleBracketLink ? 1 : 0)).trim()) {
-				continue;
-			}
-			// Preserve list-item shorthand such as "- [ref]: description" (vscode#162691).
-			if (listMarker && !isAngleBracketLink && !titleRange) {
-				continue;
-			}
-			const target = createHref(docUri, linkText, this.#workspace);
-			if (!target) {
-				continue;
-			}
-
-			const refStart = translatePosition(linkStart, { characterDelta: label[0].indexOf('[') + 1 });
-			const refRange: lsp.Range = { start: refStart, end: translatePosition(refStart, { characterDelta: reference.length }) };
-			lastDefinitionLine = titleRange?.end.line ?? hrefEnd.line;
-			const linkEnd = lsp.Position.create(lastDefinitionLine, getLine(document, lastDefinitionLine).length);
-			const range = lsp.Range.create(linkStart, linkEnd);
-			if (!isInParagraph) {
-				excluded.push(range);
-			}
-			definitions.push({
-				kind: MdLinkKind.Definition,
-				isInParagraph,
-				container: listMarker ? 'list' : depth ? 'blockquote' : undefined,
-				source: {
-					isAngleBracketLink,
-					hrefText: linkText,
-					resource: docUri,
-					range,
-					targetRange: hrefRange,
-					hrefRange,
-					...getLinkSourceFragmentInfo(document, linkText, hrefRange),
-					titleRange,
-				},
-				ref: { text: reference, range: refRange },
-				href: target,
-			});
-		}
-
-		// Keep loose and incomplete labels out of diagnostics, unless the label
-		// itself references a real definition. The rest of the paragraph is prose.
-		if (paragraphLabels.length) {
-			const blocks = new LinkDefinitionSet(definitions.filter(def => !def.isInParagraph));
-			for (const label of paragraphLabels) {
-				if (!blocks.lookup(label.text)) {
-					excluded.push(label.range);
-				}
-			}
-			definitions = definitions.filter(def => !def.isInParagraph || !blocks.lookup(def.ref.text));
-		}
-		return { definitions, noLinkRanges: codeRanges.concatInline(excluded) };
-	}
-
-	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
+	#getHtmlLinks(document: ITextDocument, noLinkRanges: NoLinkRanges, offsets?: number[]): MdLink[] {
 		const text = document.getText();
 		if (!/<[a-z][\w-]*\s/i.test(text)) {
 			return [];
 		}
 
+		let tree: HTMLElement;
 		try {
-			const tree = parse(text);
-			return this.#getHtmlLinksFromNode(document, tree, noLinkRanges);
+			tree = parse(text);
 		} catch {
 			return [];
 		}
-	}
-
-	*#getHtmlLinksFromNode(document: ITextDocument, node: HTMLElement, noLinkRanges: NoLinkRanges): Iterable<MdLink> {
-		for (const { start, raw, href } of getHtmlLinkAttributes(node)) {
-			const linkStart = document.positionAt(start);
-			if (noLinkRanges.contains(linkStart, 'html_block')) {
-				continue;
-			}
-
-			const docUri = getDocUri(document);
-			const linkTarget = createHref(docUri, href, this.#workspace);
-			if (!linkTarget) {
-				continue;
-			}
-
-			const hrefRange = { start: linkStart, end: document.positionAt(start + raw.length) };
-			yield {
-				kind: MdLinkKind.Link,
-				href: linkTarget,
-				source: {
-					isAngleBracketLink: false,
-					hrefText: href,
-					resource: docUri,
-					targetRange: hrefRange,
-					hrefRange,
-					range: hrefRange,
-					...getLinkSourceFragmentInfo(document, href, hrefRange, raw),
-					titleRange: undefined,
+		const links: MdLink[] = [];
+		const docUri = getDocUri(document);
+		const visit = (node: HTMLElement) => {
+			for (const { start, raw, href } of getHtmlLinkAttributes(node, !!offsets)) {
+				// Markdown escapes do not apply inside raw HTML blocks.
+				if (isEscaped(text, node.range[0]) && !noLinkRanges.containsOffset(document, node.range[0])) {
+					continue;
 				}
-			};
-		}
+				// Attribute syntax matters for extraction even if the URL cannot resolve.
+				offsets?.push(start, start + raw.length);
+				if (href === undefined) {
+					continue;
+				}
 
-		for (const child of node.childNodes) {
-			if (child instanceof HTMLElement) {
-				yield* this.#getHtmlLinksFromNode(document, child, noLinkRanges);
+				const linkStart = document.positionAt(start);
+				if (noLinkRanges.contains(linkStart, 'html_block')) {
+					continue;
+				}
+				const linkTarget = createHref(docUri, href, this.#workspace);
+				if (!linkTarget) {
+					continue;
+				}
+
+				const hrefRange = { start: linkStart, end: document.positionAt(start + raw.length) };
+				links.push({
+					kind: MdLinkKind.Link,
+					href: linkTarget,
+					source: {
+						isAngleBracketLink: false,
+						hrefText: href,
+						resource: docUri,
+						targetRange: hrefRange,
+						hrefRange,
+						range: hrefRange,
+						...getLinkSourceFragmentInfo(document, href, hrefRange, raw),
+						titleRange: undefined,
+					}
+				});
 			}
-		}
+
+			for (const child of node.childNodes) {
+				if (child instanceof HTMLElement) {
+					visit(child);
+				}
+			}
+		};
+		visit(tree);
+		return links;
 	}
+}
+
+// Links and attributes are visited in source order. Skip unrelated attributes
+// without allocating positions or keeping them in the document cache.
+function linkOverlapChecker(document: ITextDocument, links: readonly MdLink[]) {
+	let i = 0;
+	let start = -1;
+	let end = -1;
+	return (from: number, to: number) => {
+		while (end <= from && i < links.length) {
+			const range = links[i++].source.range;
+			start = document.offsetAt(range.start);
+			end = document.offsetAt(range.end);
+		}
+		return from < end && start < to;
+	};
+}
+
+interface LinkMetadata {
+	readonly nestedAttributes: number[];
+	hasBlockDefinition?: (ref: string) => boolean;
 }
 
 export interface MdDocumentLinksInfo {
 	readonly links: readonly MdLink[];
+	/** Start/end offset pairs in source order, only for HTML values overlapping Markdown links. */
+	readonly nestedAttributes: readonly number[];
 	readonly definitions: LinkDefinitionSet;
+	readonly hasDefinition: (ref: string) => boolean;
 }
 
 /**
@@ -646,10 +484,14 @@ export class MdLinkProvider extends Disposable {
 	public async getLinksWithoutCaching(doc: ITextDocument, token: lsp.CancellationToken): Promise<MdDocumentLinksInfo> {
 		this.#logger.log(LogLevel.Debug, 'LinkProvider.compute', { document: doc.uri, version: doc.version });
 
-		const links = await this.#linkComputer.getAllLinks(doc, token);
+		const metadata: LinkMetadata = { nestedAttributes: [] };
+		const links = await this.#linkComputer.getAllLinks(doc, token, metadata);
+		const definitions = new LinkDefinitionSet(links);
 		return {
 			links,
-			definitions: new LinkDefinitionSet(links),
+			nestedAttributes: metadata.nestedAttributes,
+			definitions,
+			hasDefinition: ref => !!definitions.lookup(ref) || !!metadata.hasBlockDefinition?.(ref),
 		};
 	}
 

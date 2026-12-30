@@ -372,6 +372,47 @@ suite('Organize link definitions', () => {
 		assert.strictEqual(doc.previewEdits(edits), joinLines(references, '', a, b, d, c));
 	}));
 
+	test('Should keep definitions used by multiline collapsed links and images', withStore(async (store) => {
+		for (const eol of ['\n', '\r\n']) {
+			const text = ['[foo', 'bar][] ![some', 'image][]', '', '[foo bar]: dest.md', '[some image]: photo.png'].join(eol);
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			assert.deepStrictEqual(await getOrganizeEdits(store, doc, true), []);
+		}
+	}));
+
+	test('Should keep references after discarded destinations and across code span boundaries', withStore(async (store) => {
+		for (const eol of ['\n', '\r\n']) {
+			for (const [body, ...definitions] of [
+				['[r][r](`)`) [a] `x`', '[a]: a.md', '[r]: r.md'],
+				['[outer [inner [text]](inside.md)](prefix[ref])', '[ref]: ref.md'],
+				['[outer [inner]](prefix[ref])', '[inner]: a.md', '[ref]: ref.md'],
+				['[outer ![[inner](i)]](prefix[ref])', '[ref]: real.md'],
+				['[outer ![[inner](i)][missing]](prefix[ref])', '[ref]: real.md'],
+				['[outer [!note]](outer.md)', '[!note]: note.md'],
+				[`[x][<!-- note -->] [ref] <!--${eol}-->`, '[<!-- note -->]: u', '[ref]: real.md'],
+				[`[x][<i>] [ref] <i${eol}title="hi">`, '[<i>]: u', '[ref]: real.md'],
+				['- [live](x) <!--' + eol + '\t` --> [ref] `', '[ref]: real.md'],
+				[`[two${eol}words]`, '[two words]: note.md'],
+				['[!foo][]', '[!foo]: x.md'],
+				['- ![x] not supported', '[x]: x.png'],
+			]) {
+				const doc = new InMemoryDocument(workspacePath('test.md'), [body, '', ...definitions].join(eol));
+				assert.deepStrictEqual(await getOrganizeEdits(store, doc, true), [], body);
+			}
+			const body = 'Press ` to open the [console].';
+			const live = '[console]: console.md';
+			const doc = new InMemoryDocument(workspacePath('test.md'), [body, '', '[`foo`]: foo.md', live].join(eol));
+			assert.strictEqual(doc.previewEdits(await getOrganizeEdits(store, doc, true)), [body, '', live].join(eol));
+		}
+	}));
+
+	test('A bracket inside code should not resolve a partial reference label', withStore(async (store) => {
+		const body = '[live][`partial] [fake](x)`';
+		const shortcut = '[live]: target.md';
+		const doc = new InMemoryDocument(workspacePath('test.md'), joinLines(body, '', shortcut, '[`partial]: wrong.md'));
+		assert.strictEqual(doc.previewEdits(await getOrganizeEdits(store, doc, true)), joinLines(body, '', shortcut));
+	}));
+
 	test('Should preserve the winning destination and all equivalent definitions in both modes', withStore(async (store) => {
 		const references = '[read][link] [a]';
 		const a = '[a]: a.md';
@@ -404,6 +445,32 @@ suite('Organize link definitions', () => {
 		const result = doc.previewEdits(edits);
 		assert.strictEqual(result, joinLines('', text, '', api, docs, empty, guide));
 		assert.deepStrictEqual(await getOrganizeEdits(store, doc.replaceContents(result), true), []);
+	}));
+
+	test('Should keep shortcuts before an interrupted target but not before valid empty targets', withStore(async (store) => {
+		const text = joinLines(
+			'[a](file.md "unfinished',
+			'',
+			'# [live](live.md) end") [b]() [c](<>)',
+			'',
+			'[a]: a.md',
+		);
+		const doc = new InMemoryDocument(workspacePath('test.md'), text + '\n[b]: b.md\n[c]: c.md');
+		const edits = await getOrganizeEdits(store, doc, true);
+		assert.strictEqual(doc.previewEdits(edits), text);
+	}));
+
+	test('Should preserve definitions used by adjacent images and nested references', withStore(async (store) => {
+		const text = joinLines(
+			'![A][a]![B][b] [C][c][D][d] [outer [in]][missing] [![see [s]](a.png)](page.md)',
+			'x <i title="<!--"> [live][id] <!--',
+			'-->',
+			'',
+			'[a]: a.png', '[b]: b.png', '[c]: c.md', '[d]: d.md', '[id]: live.md', '[in]: doc.md', '[s]: s.md',
+		);
+		const doc = new InMemoryDocument(workspacePath('test.md'), text + '\n[unused]: old.md');
+		const edits = await getOrganizeEdits(store, doc, true);
+		assert.strictEqual(doc.previewEdits(edits), text);
 	}));
 
 	test('Should remove unused definitions when enabled', withStore(async (store) => {

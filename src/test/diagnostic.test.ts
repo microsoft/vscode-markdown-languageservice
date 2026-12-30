@@ -59,6 +59,16 @@ suite('Diagnostic Computer', () => {
 		assert.deepStrictEqual(diagnostics, []);
 	}));
 
+	test('Should distinguish a missing definition from a missing workspace folder', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
+			'[a][ID](one.md) [missing]', '', '[id]: /target.md',
+		));
+		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));
+
+		const diagnostics = await getComputedDiagnostics(store, doc, workspace);
+		assertDiagnosticsEqual(diagnostics, [lsp.Range.create(0, 17, 0, 24)]);
+	}));
+
 	test('Should generate diagnostic for link to file that does not exist', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 			`[bad](/no/such/file.md)`,

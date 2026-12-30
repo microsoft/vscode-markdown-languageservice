@@ -5,7 +5,7 @@
 
 import * as lsp from 'vscode-languageserver-protocol';
 import { Token } from '../parser.js';
-import { ITextDocument } from '../types/textDocument.js';
+import { getLine, ITextDocument } from '../types/textDocument.js';
 import { scanLinkDefinitions } from './linkDefinitions.js';
 import { NoLinkRanges } from './noLinkRanges.js';
 
@@ -201,6 +201,29 @@ interface InlineHtml {
 	readonly lines: readonly string[];
 }
 
+function matchInlineHtml(document: ITextDocument, text: string, start: number, line: number, { lines, map }: InlineHtml): number | undefined {
+	if (!text.startsWith(lines[0], start)) {
+		return;
+	}
+	const end = start + lines[0].length;
+	if (lines.length === 1) {
+		return end;
+	}
+	// A resolved reference key may contain the same prefix as a later multiline tag.
+	const lastLine = line + lines.length - 1;
+	if ((text[end] !== '\r' && text[end] !== '\n') || lastLine >= map[1]) {
+		return;
+	}
+
+	// Markdown strips container prefixes and may expand part of a tab into spaces.
+	const source = getLine(document, lastLine);
+	const last = lines[lines.length - 1];
+	const tab = last.startsWith(' ') ? /^[ >]*\t/.exec(source) : undefined;
+	const suffix = tab ? last.replace(/^[ \t]+/, '') : last;
+	const index = source.indexOf(suffix, tab?.[0].length);
+	return index < 0 ? undefined : document.offsetAt({ line: lastLine, character: index + suffix.length });
+}
+
 function collectHtml(tokens: readonly Token[], map: readonly number[], html: InlineHtml[], inTable: boolean) {
 	for (const token of tokens) {
 		if (token.type === 'html_inline') {
@@ -368,23 +391,13 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 			if (!tag || position.line < tag.map[0]) {
 				continue;
 			}
-			// Markdown strips blockquote/list prefixes and normalizes CRLF on continuation lines.
-			const { lines } = tag;
-			if (!text.startsWith(lines[0], start)) {
+			const tagEnd = matchInlineHtml(document, text, start, position.line, tag);
+			if (tagEnd === undefined) {
 				continue;
 			}
 			++htmlIndex;
-			let tagEnd = start + lines[0].length;
-			if (lines.length > 1) {
-				const last = lines[lines.length - 1];
-				const lineStart = document.offsetAt({ line: position.line + lines.length - 1, character: 0 });
-				const end = text.indexOf(last, lineStart);
-				if (end >= 0 && document.positionAt(end).line < tag.map[1]) {
-					tagEnd = end + last.length;
-				}
-			}
 			skipInline(tagEnd);
-			if (lines[0].startsWith('<!--')) {
+			if (tag.lines[0].startsWith('<!--')) {
 				ranges.push(lsp.Range.create(position, document.positionAt(pos)));
 			}
 			continue;

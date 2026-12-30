@@ -351,6 +351,28 @@ suite('Extract link definition code action', () => {
 		assert.strictEqual(applyActionEdit(doc, actions[0]), joinLines('[a][def2]', '', '[def]: /target.md', '', '[def2]: one.md'));
 	}));
 
+	test('Extract should protect duplicate attribute values without hiding the enclosing target', withStore(async (store) => {
+		const text = '[<img src="first.png" src="second.png" alt="a" alt="b">](page.md)';
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		for (const value of ['first.png', 'second.png', '"b"']) {
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf(value) + 1)), 0);
+		}
+		const actions = await getActions(store, doc, doc.positionAt(text.indexOf('page.md')));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replace('(page.md)', '[def]\n\n[def]: page.md'));
+	}));
+
+	test('Extract should preserve comments in table cells with escaped pipes', withStore(async (store) => {
+		const text = joinLines('[live](x)', '', '| A | B |', '|---|---|',
+			'| <!-- a\\|b [fake](x) --> | [real](x) |',
+			'| <span title="a\\|b">text</span> | <!-- [later](x) --> |');
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		for (const value of ['fake', 'later']) {
+			assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf(value))), 0);
+		}
+		const actions = await getActions(store, doc, doc.positionAt(2));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replaceAll(/(\[(?:live|real)\])\(x\)/g, '$1[def]') + '\n\n[def]: x');
+	}));
+
 	test('Extract should preserve code and comments in a possible reference label', withStore(async (store) => {
 		for (const [text, definition = ''] of [
 			['[foo][`foo] [fake](x)`]'],

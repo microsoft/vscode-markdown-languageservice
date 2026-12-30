@@ -29,15 +29,13 @@ function* getHtmlAttributes(node: HTMLElement) {
 		}
 		const name = match[1];
 		const raw = node.rawAttrs.slice(...value);
-		if (raw === node.rawAttributes[name]) {
-			yield { name, raw, start: offset + value[0], quoted: match[4] === undefined };
-		}
+		yield { name, raw, start: offset + value[0], quoted: match[4] === undefined, effective: raw === node.rawAttributes[name] };
 	}
 }
 
 export function getHtmlAttributeValueRange(document: ITextDocument, node: HTMLElement, name: string): Range | undefined {
 	for (const attr of getHtmlAttributes(node)) {
-		if (attr.name === name) {
+		if (attr.name === name && attr.effective) {
 			return Range.create(document.positionAt(attr.start), document.positionAt(attr.start + attr.raw.length));
 		}
 	}
@@ -51,12 +49,13 @@ export function* getHtmlLinkAttributes(node: HTMLElement, includeOtherAttributes
 	}
 
 	const seen = new Set<string>();
-	for (const { name, raw, start, quoted } of getHtmlAttributes(node)) {
+	for (const { name, raw, start, quoted, effective } of getHtmlAttributes(node)) {
 		const key = name.toLowerCase();
 		if (!raw) {
 			continue;
 		}
-		if (!names?.includes(key) || seen.has(key)) {
+		// Discarded duplicates still occupy source ranges that extraction must protect.
+		if (!effective || !names?.includes(key) || seen.has(key)) {
 			if (includeOtherAttributes) {
 				yield { start, raw, href: undefined };
 			}

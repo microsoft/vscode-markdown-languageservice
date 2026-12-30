@@ -137,6 +137,20 @@ suite('Link computer', () => {
 		assert.deepStrictEqual(links.map(link => link.source.hrefText), ['one.png', 'page.md', 'two.png', 'ref', 'ref.md']);
 	});
 
+	test('Only a resolved image should shield an outer link from links in its alt text', async () => {
+		for (const [suffix, rendered] of [['', false], ['[missing]', false], ['(bad url)', false], ['[img]', true], ['(pic.png)', true]] as const) {
+			const links = await getLinksForText(`[outer ![[inner](i)]${suffix}](outer.md)\n\n[img]: pic.png`);
+			assert.strictEqual(links.some(link => link.source.hrefText === 'outer.md'), rendered, suffix);
+		}
+	});
+
+	test('Should only recognize callout-like and multiline shortcuts with definitions', async () => {
+		const links = await getLinksForText(joinLines(
+			'[!NOTE] [!TIP] [two', 'words] [other', 'text]', '', '[!note]: note.md', '[two words]: other.md',
+		));
+		assert.deepStrictEqual(links.filter(link => link.href.kind === HrefKind.Reference).map(link => link.source.hrefText), ['!NOTE', 'two\nwords']);
+	});
+
 	test('Should not complete a label across Markdown blocks', async () => {
 		const links = await getLinksForText(joinLines(
 			'[before', '# Heading', '](wrong.md)',

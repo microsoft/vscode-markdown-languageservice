@@ -121,6 +121,7 @@ export interface Label {
 	readonly alternativeOf?: Label;
 	inHeading?: boolean;
 	invalidated?: boolean;
+	containsLink?: boolean;
 	unresolved?: boolean;
 	requiresDefinition?: boolean;
 	close: number;
@@ -135,6 +136,17 @@ const unpaddedReferenceLabel = /[^ \t\r\n](?:.*[^ \t\r\n])?/s;
 function readReference(text: string, start: number, end: number) {
 	const match = unpaddedReferenceLabel.exec(text.slice(start, end));
 	return match ? { text: match[0], offset: start + match.index } : undefined;
+}
+
+function invalidateEnclosingLinks(label: Label) {
+	for (let parent = label.parent; parent && !parent.invalidated; parent = parent.parent) {
+		if (parent.image) {
+			// Only a rendered image can keep a link in its alt text from invalidating an outer link.
+			parent.containsLink = true;
+			break;
+		}
+		parent.invalidated = true;
+	}
 }
 
 // Resolve at the closing bracket, before skipping any destination. A discarded
@@ -160,9 +172,7 @@ function resolveLabel(label: Label, hasDefinition: (ref: string) => boolean) {
 		return;
 	}
 	if (!label.image) {
-		for (let parent = label.parent; parent && !parent.image && !parent.invalidated; parent = parent.parent) {
-			parent.invalidated = true;
-		}
+		invalidateEnclosingLinks(label);
 	}
 }
 
@@ -434,12 +444,19 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 				}
 			}
 		}
+		if (label.containsLink && !(label.reference && hasDefinition(label.reference.text))) {
+			invalidateEnclosingLinks(label);
+		}
 		if (!label.reference) {
-			if (open !== lastBracket || (!label.referenceEnd && text[open + 1] === '!') || /(?<!\\)[\[\]]/.test(text.slice(open + 1, start))) {
+			if (open !== lastBracket || /(?<!\\)[\[\]]/.test(text.slice(open + 1, start))) {
 				continue;
 			}
 			const shortcut = readReference(text, open + 1, start);
-			if (!shortcut || (!label.referenceEnd && shortcut.text.includes('\n'))) {
+			if (!shortcut) {
+				continue;
+			}
+			// Avoid treating callouts and multiline prose as missing references.
+			if (!label.referenceEnd && (text[open + 1] === '!' || shortcut.text.includes('\n')) && !hasDefinition(shortcut.text)) {
 				continue;
 			}
 			label.reference = shortcut;

@@ -192,12 +192,14 @@ interface InlineHtml {
 	readonly lines: readonly string[];
 }
 
-function collectHtml(tokens: readonly Token[], map: readonly number[], html: InlineHtml[]) {
+function collectHtml(tokens: readonly Token[], map: readonly number[], html: InlineHtml[], inTable: boolean) {
 	for (const token of tokens) {
 		if (token.type === 'html_inline') {
-			html.push({ map, lines: token.content.split('\n') });
+			// markdown-it removes one backslash before each pipe when splitting table cells.
+			const source = inTable ? token.content.replaceAll('|', '\\|') : token.content;
+			html.push({ map, lines: source.split('\n') });
 		} else if (token.children) {
-			collectHtml(token.children, map, html);
+			collectHtml(token.children, map, html, inTable);
 		}
 	}
 }
@@ -269,7 +271,7 @@ export function scanLinks(document: ITextDocument, tokens: readonly Token[]) {
 		}
 		const map = token.map ?? row;
 		if (map && token.type === 'inline' && token.children && token.content.includes('<')) {
-			collectHtml(token.children, map, html);
+			collectHtml(token.children, map, html, !!row);
 		}
 	}
 

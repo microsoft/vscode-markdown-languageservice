@@ -8,7 +8,7 @@
 - Refresh rename locations after edits to other documents and preserve reference links when renaming HTML ids inside their labels.
 - Cancel renames that would remove a heading or redirect a link to a different heading, HTML id or line number.
 - Recognize nested Markdown link labels and balanced destinations, and ignore link syntax inside HTML comments and code spans.
-- Keep HTML attributes, code, comments, distinct destinations and titles intact when extracting Markdown links to reference definitions.
+- Preserve HTML attributes (including duplicates), code, comments in tables with escaped pipes, distinct destinations and titles when extracting Markdown links to reference definitions.
 - Preserve definitions used by links with empty text, multiline collapsed links and images, and recognize reference syntax even without a workspace folder.
 - Use the same code span boundaries for HTML ids and links when reference labels overlap.
 - Keep code spans and HTML attributes intact during link extraction, and preserve references inside discarded link destinations during cleanup.

@@ -69,14 +69,6 @@ export class RenameNotSupportedAtLocationError extends Error {
 
 export class MdRenameProvider {
 
-	#cachedRefs?: {
-		readonly resource: URI;
-		readonly version: number;
-		readonly position: lsp.Position;
-		readonly triggerRef: MdReference;
-		readonly references: MdReference[];
-	} | undefined;
-
 	readonly #configuration: LsConfiguration;
 	readonly #workspace: IWorkspace;
 	readonly #parser: IMdParser;
@@ -487,52 +479,35 @@ export class MdRenameProvider {
 			if (ref.kind !== MdReferenceKind.Link) {
 				continue;
 			}
-			edits.push(makeLabelExplicit(ref.link, newName) ?? lsp.TextEdit.replace(ref.location.range, newName));
+			const explicit = ref.link.href.kind === HrefKind.Reference && ref.link.href.heading
+				? makeLabelExplicit(ref.link, newName)
+				: undefined;
+			edits.push(explicit ?? lsp.TextEdit.replace(ref.location.range, newName));
 		}
 
 		return this.#editWithUpdatedAnchors(document, edits, token);
 	}
 
 	async #getAllReferences(document: ITextDocument, position: lsp.Position, token: lsp.CancellationToken): Promise<MdReferencesResponse | undefined> {
-		const version = document.version;
-
-		if (this.#cachedRefs
-			&& isSameResource(this.#cachedRefs.resource, getDocUri(document))
-			&& this.#cachedRefs.version === document.version
-			&& arePositionsEqual(this.#cachedRefs.position, position)
-		) {
-			return this.#cachedRefs;
-		}
-
+		// Other documents and notebook cells can change between prepare and rename.
 		const references = await this.#referencesProvider.getReferencesAtPosition(document, position, token);
 		if (token.isCancellationRequested) {
 			return;
 		}
 
 		const triggerRef = references.find(ref => ref.isTriggerLocation);
-		if (!triggerRef) {
-			return undefined;
-		}
-
-		this.#cachedRefs = {
-			resource: getDocUri(document),
-			version,
-			position,
-			references,
-			triggerRef
-		};
-		return this.#cachedRefs;
+		return triggerRef && { references, triggerRef };
 	}
 }
 
-// Separate the reference label from the heading text before editing either one.
+// Separate an implicit reference key from the visible text before editing either one.
 function makeLabelExplicit(link: MdLink, label: string): lsp.TextEdit | undefined {
 	if (link.href.kind === HrefKind.Reference) {
 		const end = link.source.range.end;
-		if (link.href.heading === 'shortcut') {
+		if (link.href.syntax === 'shortcut') {
 			return lsp.TextEdit.insert(end, `[${label}]`);
 		}
-		if (link.href.heading === 'collapsed') {
+		if (link.href.syntax === 'collapsed') {
 			return lsp.TextEdit.insert(translatePosition(end, { characterDelta: -1 }), label);
 		}
 	}

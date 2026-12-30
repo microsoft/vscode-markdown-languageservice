@@ -6,7 +6,7 @@ import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry, TocHeaderEntry, TocHtmlIdEntry } from '../tableOfContents.js';
-import { findLinkAtPosition, getReferenceLabelMatches, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { findLinkAtPosition, getReferenceLabelMatches, HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { areRangesEqual, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { coalesce } from '../util/arrays.js';
@@ -135,7 +135,8 @@ export class MdReferencesProvider extends Disposable {
 			declaration = { kind: MdReferenceKind.Header, isTriggerLocation: !trigger, isDefinition: true, location, header: entry };
 		} else {
 			const [links] = await this.#linkCache.getForDocs([document]);
-			const containingLink = findLinkAtPosition(links, location.range.start);
+			const link = findLinkAtPosition(links, location.range.start);
+			const containingLink = link?.href.kind === HrefKind.Reference && new LinkDefinitionSet(links).lookup(link.href.ref) ? link : undefined;
 			declaration = { kind: MdReferenceKind.HtmlId, isTriggerLocation: !trigger, isDefinition: true, location, htmlId: entry, containingLink };
 		}
 		if (toc.lookupBySlug(entry.slug) !== entry) {
@@ -230,12 +231,23 @@ export class MdReferencesProvider extends Disposable {
 				}
 				return [];
 			}
-			// Without a declaration only identical path/fragment pairs are related, never file-only links.
+			// Only existing files can have aliases. Unresolved notebook fragments stay cell-local.
+			const matches = resource && !this.#workspace.getContainingDocument?.(resource)
+				? createTargetMatcher(this.#configuration, this.#workspace, resource)
+				: (candidate: URI) => isSameResource(candidate, path);
 			const links = await this.#getAllLinksInWorkspace();
-			return token.isCancellationRequested ? [] : links
-				.filter(link => link.href.kind === HrefKind.Internal && link.href.fragment === fragment && isSameResource(link.href.path, path)
-					&& !toc?.lookByLink({ fragment, isAngleBracketLink: link.source.isAngleBracketLink }))
-				.map(link => fragmentReference(link, sourceLink));
+			const references: MdLinkReference[] = [];
+			for (const link of links) {
+				if (token.isCancellationRequested) {
+					return [];
+				}
+				if (link.href.kind === HrefKind.Internal && link.href.fragment === fragment
+					&& !toc?.lookByLink({ fragment, isAngleBracketLink: link.source.isAngleBracketLink })
+					&& await matches(link.href.path)) {
+					references.push(fragmentReference(link, sourceLink));
+				}
+			}
+			return references;
 		}
 
 		// Otherwise find all occurrences of the link in the workspace

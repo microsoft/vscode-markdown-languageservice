@@ -222,7 +222,7 @@ export class DiagnosticComputer {
 			return [];
 		}
 
-		const toc = await this.#tocProvider.getForDocument(doc, { includeHtmlIds: true });
+		const toc = await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: true });
 		if (token.isCancellationRequested) {
 			return [];
 		}

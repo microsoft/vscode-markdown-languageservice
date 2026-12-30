@@ -17,7 +17,7 @@ import { noopToken } from '../util/cancellation.js';
 import { URI } from '../util/vscodeUri.js';
 import { IWorkspace } from '../workspace.js';
 import { createNewMarkdownEngine } from './engine.js';
-import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { InMemoryNotebookWorkspace, InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { assertRangeEqual, DisposableStore, joinLines, withStore, workspacePath } from './util.js';
 
@@ -123,15 +123,48 @@ suite('Rename', () => {
 			assert.strictEqual(other.previewEdits(change.edits), '[literal](doc.md#new) [heading](<doc.md#Foo.Bar>) [again](doc.md#new)');
 		}));
 
+		test('Unresolved fragments should share aliases only for the same existing file', withStore(async (store) => {
+			const text = '[short](guide#missing) [long](guide.md#missing)';
+			const doc = new InMemoryDocument(workspacePath('links.md'), text);
+			const guide = new InMemoryDocument(workspacePath('guide.md'), '# Other');
+			for (const files of [[], [guide], [guide, workspacePath('guide')]]) {
+				const workspace = store.add(new InMemoryWorkspace([doc, ...files]));
+				for (const start of [text.indexOf('missing'), text.lastIndexOf('missing')]) {
+					const edit = await getRenameEdits(store, doc, doc.positionAt(start), 'New', workspace);
+					const change = edit?.documentChanges?.[0];
+					assert.ok(lsp.TextDocumentEdit.is(change));
+					const expected = files.length === 1 ? text.replaceAll('missing', 'new') : text.slice(0, start) + text.slice(start).replace('missing', 'new');
+					assert.strictEqual(doc.previewEdits(change.edits), expected);
+				}
+			}
+		}));
+
+		test('Rename should refresh references when a sibling cell changes after prepare', withStore(async (store) => {
+			const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+			const first = new InMemoryDocument(uri.with({ fragment: 'one' }), '# Target');
+			const second = new InMemoryDocument(uri.with({ fragment: 'two' }), '[go](#target)');
+			const workspace = store.add(new InMemoryNotebookWorkspace([first, second]));
+			const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+			const link = lsp.Position.create(0, 8);
+			await service.prepareRename(second, link, noopToken);
+			workspace.updateDocument(first.replaceContents(joinLines('# Wrong!', '', '# Target')));
+			assertEditsEqual((await service.getRenameEdit(second, link, 'Next', noopToken))!,
+				{ uri: first.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(2, 2, 2, 8), 'Next')] },
+				{ uri: second.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(0, 6, 0, 12), 'next')] });
+
+			const heading = lsp.Position.create(2, 3);
+			await service.prepareRename(first, heading, noopToken);
+			workspace.updateDocument(second.replaceContents('[go](#absent)'));
+			assertEditsEqual((await service.getRenameEdit(first, heading, 'Next', noopToken))!,
+				{ uri: first.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(2, 2, 2, 8), 'Next')] });
+		}));
+
 		test('Rename should follow notebook navigation from either cell even with duplicate headings', withStore(async (store) => {
 			const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
 			for (const duplicate of [false, true]) {
 				const first = new InMemoryDocument(uri.with({ fragment: 'one' }), '# Target');
 				const second = new InMemoryDocument(uri.with({ fragment: 'two' }), joinLines(duplicate ? '# Target' : '# Other', '[go](#target)'));
-				const workspace = store.add(new class extends InMemoryWorkspace {
-					getContainingDocument() {
-						return { uri: URI.file('/notes.ipynb'), children: [first, second].map(doc => ({ uri: doc.$uri })) };
-					}
+				const workspace = store.add(new class extends InMemoryNotebookWorkspace {
 					override async stat() { return undefined; }
 					override async getAllMarkdownDocuments() { return []; }
 				}([first, second]));
@@ -181,15 +214,24 @@ suite('Rename', () => {
 		test('Rename should preserve the enclosing reference when an HTML id is selected', withStore(async (store) => {
 			const label = '[Title <span id="anchor"></span>]';
 			const tail = joinLines('', '', `${label}: guide.md`, '', '[jump](#anchor)');
-			for (const suffix of ['', '[]']) {
-				const doc = new InMemoryDocument(workspacePath('doc.md'), '# ' + label + suffix + tail);
+			for (const [prefix, suffix] of [['# ', ''], ['# ', '[]'], ['See ', ''], ['See ', '[]']]) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), prefix + label + suffix + tail);
 				const workspace = store.add(new InMemoryWorkspace([doc]));
 				const position = doc.positionAt(doc.getText().indexOf('anchor'));
 				assert.strictEqual((await prepareRename(store, doc, position, workspace))?.placeholder, 'anchor');
 				const change = (await getRenameEdits(store, doc, position, 'Next', workspace))?.documentChanges?.[0];
 				assert.ok(lsp.TextDocumentEdit.is(change));
-				assert.strictEqual(doc.previewEdits(change.edits), '# ' + label.replace('anchor', 'next') + label + tail.replace('#anchor', '#next'));
+				assert.strictEqual(doc.previewEdits(change.edits), prefix + label.replace('anchor', 'next') + label + tail.replace('#anchor', '#next'));
 			}
+		}));
+
+		test('Rename should leave an undefined reference around an HTML id as plain text', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), 'See [Title <span id="anchor"></span>] [jump](#anchor)');
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = doc.positionAt(doc.getText().lastIndexOf('anchor'));
+			const change = (await getRenameEdits(store, doc, position, 'Next', workspace))?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), doc.getText().replaceAll('anchor', 'next'));
 		}));
 
 		test('Rename should distinguish escaped tags in a heading from raw HTML', withStore(async (store) => {

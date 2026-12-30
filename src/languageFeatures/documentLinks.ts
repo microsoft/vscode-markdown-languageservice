@@ -348,7 +348,8 @@ export class MdLinkComputer {
 			href: {
 				kind: HrefKind.Reference,
 				ref,
-				heading: !inHeading ? undefined : unresolved ? 'unresolved' : !referenceEnd ? 'shortcut' : explicit ? 'full' : 'collapsed',
+				syntax: !referenceEnd ? 'shortcut' : explicit ? 'full' : 'collapsed',
+				heading: !inHeading ? undefined : unresolved ? 'unresolved' : 'resolved',
 			}
 		};
 	}

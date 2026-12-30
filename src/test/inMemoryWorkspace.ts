@@ -163,3 +163,12 @@ export class InMemoryWorkspace extends Disposable implements IWorkspaceWithWatch
 		this.#onDidDeleteMarkdownDocumentEmitter.fire(resource);
 	}
 }
+
+export class InMemoryNotebookWorkspace extends InMemoryWorkspace {
+	public getContainingDocument(resource: URI) {
+		if (this.hasMarkdownDocument(resource)) {
+			return { uri: URI.file(resource.path), children: this.values().map(doc => ({ uri: getDocUri(doc) })) };
+		}
+		return undefined;
+	}
+}

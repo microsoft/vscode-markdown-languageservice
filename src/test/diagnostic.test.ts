@@ -12,9 +12,10 @@ import { MdTableOfContentsProvider } from '../tableOfContents.js';
 import { InMemoryDocument } from '../types/inMemoryDocument.js';
 import { comparePosition } from '../types/position.js';
 import { noopToken } from '../util/cancellation.js';
+import { URI } from '../util/vscodeUri.js';
 import { IWorkspace } from '../workspace.js';
 import { createNewMarkdownEngine } from './engine.js';
-import { InMemoryWorkspace } from './inMemoryWorkspace.js';
+import { InMemoryNotebookWorkspace, InMemoryWorkspace } from './inMemoryWorkspace.js';
 import { nulLogger } from './nulLogging.js';
 import { assertRangeEqual, defaultDiagnosticsOptions, DisposableStore, joinLines, withStore, workspacePath, workspaceRoot } from './util.js';
 
@@ -825,6 +826,14 @@ suite('Diagnostic Manager', () => {
 });
 
 suite('Diagnostic Computer — HTML id anchors', () => {
+
+	test('Should validate fragment links against headings and HTML ids in sibling cells', withStore(async (store) => {
+		const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+		const first = new InMemoryDocument(uri.with({ fragment: 'one' }), joinLines('# Target', '', '<span id="anchor"></span>'));
+		const second = new InMemoryDocument(uri.with({ fragment: 'two' }), joinLines('[go](#target)', '[go](#anchor)', '[go](#missing)'));
+		const workspace = store.add(new InMemoryNotebookWorkspace([first, second]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, second, workspace), [lsp.Range.create(2, 5, 2, 13)]);
+	}));
 
 	test('Should not generate diagnostic for link to HTML id in own file', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(

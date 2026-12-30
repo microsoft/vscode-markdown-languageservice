@@ -5,11 +5,12 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { findLinkAtPosition, HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { HrefKind, LinkDefinitionSet, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { rangeContains } from '../types/range.js';
 import { ITextDocument } from '../types/textDocument.js';
 import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
 import { MdWorkspaceInfoCache } from '../workspaceCache.js';
+import { getLinkAtPosition } from './documentLinks.js';
 
 export class MdDefinitionProvider {
 
@@ -36,7 +37,7 @@ export class MdDefinitionProvider {
 			return [];
 		}
 
-		const link = findLinkAtPosition(docLinks, position);
+		const link = await getLinkAtPosition(document, docLinks, position, this.#tocProvider);
 		if (!link) {
 			const toc = await this.#tocProvider.getForDocument(document, { includeHtmlIds: true });
 			return token.isCancellationRequested ? [] : toc.lookupByPosition(position)?.declarationLocation;

@@ -10,7 +10,7 @@ import { LsConfiguration } from '../config.js';
 import { ILogger, LogLevel } from '../logging.js';
 import { IMdParser, Token } from '../parser.js';
 import { MdTableOfContentsProvider } from '../tableOfContents.js';
-import { ExternalHref, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, ReferenceLinkMap } from '../types/documentLink.js';
+import { ExternalHref, findLinkAtPosition, HrefKind, InternalHref, LinkDefinitionSet, MdLink, MdLinkDefinition, MdLinkKind, ReferenceLinkMap } from '../types/documentLink.js';
 import { arePositionsEqual, comparePosition, isBefore, translatePosition } from '../types/position.js';
 import { rangeIntersects } from '../types/range.js';
 import { ITextDocument, getDocUri, getLine } from '../types/textDocument.js';
@@ -147,7 +147,7 @@ function stripAngleBrackets(link: string) {
 }
 
 // Scan labels independently so a rejected destination cannot consume the next line's label.
-const definitionLabelPattern = /^([ \t>]*)(?:([-+*]|\d{1,9}[.)])[ \t]+)?\[(?!\^)((?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:/gm;
+const definitionLabelPattern = /^((?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*)\[(?!\^)((?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:/gm;
 
 function quoteDepth(prefix: string): number {
 	return prefix.replace(/[^>]/g, '').length;
@@ -264,7 +264,7 @@ export class MdLinkComputer {
 		let nestedReference = false;
 		for (const label of labels) {
 			const { start, close, target } = label;
-			if (close < 0 || label.invalidated || (label.unresolved && (label.requiresDefinition || start < labelEnd)) || noLinkRanges.containsOffset(document, start)) {
+			if (close < 0 || label.invalidated || (label.unresolved && (label.requiresDefinition || (!label.image && start < labelEnd))) || noLinkRanges.containsOffset(document, start)) {
 				continue;
 			}
 			if (target) {
@@ -343,7 +343,7 @@ export class MdLinkComputer {
 			if (ref.startsWith('^') && text[close + 1] === ':') {
 				return;
 			}
-			if (open === start && /^x$/i.test(ref) && /^\s*[-*+]\s*$/.test(text.slice(start - linkStart.character, start))) {
+			if (!inHeading && open === start && /^x$/i.test(ref) && /^\s*[-*+]\s*$/.test(text.slice(start - linkStart.character, start))) {
 				return;
 			}
 		}
@@ -406,7 +406,8 @@ export class MdLinkComputer {
 				++block;
 			}
 			const rendered = renderedBlocks[block];
-			const [, prefix, listMarker, reference] = label;
+			const [, prefix, reference] = label;
+			const listMarker = /[^ \t>]/.test(prefix);
 			const isInParagraph = !!rendered && rendered.start <= linkStart.line;
 			if (isInParagraph) {
 				if (rendered.type !== 'paragraph_open') {
@@ -570,6 +571,7 @@ function linkOverlapChecker(document: ITextDocument, links: readonly MdLink[]) {
 }
 
 export interface MdDocumentLinksInfo {
+	readonly allLinks: readonly MdLink[];
 	readonly links: readonly MdLink[];
 	/** Start/end offset pairs in source order, only for HTML values overlapping Markdown links. */
 	readonly nestedAttributes: readonly number[];
@@ -616,12 +618,13 @@ export class MdLinkProvider extends Disposable {
 
 		const nestedAttributes: number[] = [];
 		const allLinks = await this.#linkComputer.getAllLinks(doc, token, nestedAttributes);
-		// Label lookup needs all declarations. Don't expose unresolved destinations to
-		// document links, diagnostics or definition cleanup.
+		// Label lookup and sorting need all declarations, even when a destination
+		// cannot be resolved for navigation or diagnostics.
 		const links = allLinks.some(link => link.href.kind === HrefKind.Unresolved)
 			? allLinks.filter(link => link.href.kind !== HrefKind.Unresolved)
 			: allLinks;
 		return {
+			allLinks,
 			links,
 			nestedAttributes,
 			definitions: new LinkDefinitionSet(allLinks),
@@ -717,7 +720,7 @@ export class MdLinkProvider extends Disposable {
 		}
 
 		if (doc) {
-			const toc = await this.#tocProvider.getForContainingDoc(doc, token);
+			const toc = await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: linkData.isAngleBracketLink });
 			let entry = toc.lookByLink({ fragment: linkData.fragment, isAngleBracketLink: linkData.isAngleBracketLink });
 			if (!entry) {
 				// Also check HTML id attributes
@@ -820,6 +823,17 @@ export class MdLinkProvider extends Disposable {
 			fragment: startFragment + endFragment
 		}).toString(true);
 	}
+}
+
+export async function getLinkAtPosition(document: ITextDocument, links: readonly MdLink[], position: lsp.Position, tocProvider: MdTableOfContentsProvider) {
+	const link = findLinkAtPosition(links, position);
+	if (link?.href.kind === HrefKind.Reference && link.href.ref.includes('<')) {
+		const toc = await tocProvider.getForDocument(document, { includeHtmlIds: true });
+		if (toc.lookupByPosition(position)?.kind === 'html-id') {
+			return undefined;
+		}
+	}
+	return link;
 }
 
 export function createWorkspaceLinkCache(

@@ -28,7 +28,7 @@ function getFileRenameEdits(store: DisposableStore, edits: ReadonlyArray<{ oldUr
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const referencesProvider = store.add(new MdReferencesProvider(config, engine, workspace, tocProvider, linkCache, nulLogger));
+	const referencesProvider = store.add(new MdReferencesProvider(config, workspace, tocProvider, linkCache, nulLogger));
 	const renameProvider = new MdFileRenameProvider(config, workspace, linkCache, referencesProvider);
 	return renameProvider.getRenameFilesInWorkspaceEdit(edits, noopToken);
 }

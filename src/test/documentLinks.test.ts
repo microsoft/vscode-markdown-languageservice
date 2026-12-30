@@ -1466,6 +1466,14 @@ suite('Link provider', () => {
 		}
 	});
 
+	test('Should resolve an angle-bracket fragment to a literal HTML id before a similar heading', async () => {
+		const doc = new InMemoryDocument(testFile, joinLines('# FooBar', '', '<div id="foo.bar"></div>', '', '[link](<#foo.bar>)'));
+		const provider = createLinkProvider(new InMemoryWorkspace([doc]));
+		const [link] = await provider.provideDocumentLinks(doc, noopToken);
+		const resolved = await provider.resolveDocumentLink(link, noopToken);
+		assert.strictEqual(resolved?.target, doc.$uri.with({ fragment: 'L3,10' }).toString(true));
+	});
+
 	test('Should resolve link to HTML id anchor in same file', async () => {
 		const doc = new InMemoryDocument(testFile, joinLines(
 			`<div id="my-target"></div>`,

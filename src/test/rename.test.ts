@@ -6,6 +6,7 @@
 import * as assert from 'assert';
 import * as lsp from 'vscode-languageserver-protocol';
 import { getLsConfiguration } from '../config.js';
+import { createLanguageService } from '../index.js';
 import { createWorkspaceLinkCache } from '../languageFeatures/documentLinks.js';
 import { MdReferencesProvider } from '../languageFeatures/references.js';
 import { MdRenameProvider } from '../languageFeatures/rename.js';
@@ -29,7 +30,7 @@ function prepareRename(store: DisposableStore, doc: InMemoryDocument, pos: lsp.P
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const referenceComputer = store.add(new MdReferencesProvider(config, engine, workspace, tocProvider, linkCache, nulLogger));
+	const referenceComputer = store.add(new MdReferencesProvider(config, workspace, tocProvider, linkCache, nulLogger));
 	const renameProvider = new MdRenameProvider(config, workspace, engine, referenceComputer, tocProvider, githubSlugifier, nulLogger);
 	return renameProvider.prepareRename(doc, pos, noopToken);
 }
@@ -42,7 +43,7 @@ function getRenameEdits(store: DisposableStore, doc: InMemoryDocument, pos: lsp.
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const referencesProvider = store.add(new MdReferencesProvider(config, engine, workspace, tocProvider, linkCache, nulLogger));
+	const referencesProvider = store.add(new MdReferencesProvider(config, workspace, tocProvider, linkCache, nulLogger));
 	const renameProvider = new MdRenameProvider(config, workspace, engine, referencesProvider, tocProvider, githubSlugifier, nulLogger);
 	return renameProvider.provideRenameEdits(doc, pos, newName, noopToken);
 }
@@ -96,6 +97,107 @@ function assertEditsEqual(actualEdit: lsp.WorkspaceEdit, ...expectedEdits: Reado
 suite('Rename', () => {
 
 	suite('Header rename', () => {
+
+		test('Renaming a fragment without a declaration should leave paths and other fragments intact', withStore(async (store) => {
+			for (const file of ['a.pdf', 'missing.md']) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), `# [a](${file}#page=1)`);
+				const other = new InMemoryDocument(workspacePath('other.md'), `[b](${file}#page=2) [c](${file}) [d](${file}#page=1)`);
+				const workspace = store.add(new InMemoryWorkspace([doc, other, workspacePath('a.pdf')]));
+				const edit = await getRenameEdits(store, doc, doc.positionAt(doc.getText().indexOf('page')), 'New', workspace);
+				const changes = edit!.documentChanges!.filter(lsp.TextDocumentEdit.is);
+				assert.strictEqual(changes.length, 2);
+				for (const target of [doc, other]) {
+					const change = changes.find(change => change.textDocument.uri === target.uri)!;
+					assert.strictEqual(target.previewEdits(change.edits), target.getText().replace('#page=1', '#new'));
+				}
+			}
+		}));
+
+		test('Rename should not reuse prepared edits across notebook cells', withStore(async (store) => {
+			const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+			const first = new InMemoryDocument(uri.with({ fragment: 'one' }), joinLines('# [note]', '', '[note]: /file'));
+			const second = new InMemoryDocument(uri.with({ fragment: 'two' }), joinLines('# [note]', '', 'keep this line', '', '[note]: /more'));
+			const workspace = store.add(new InMemoryWorkspace([first, second]));
+			const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+			const position = lsp.Position.create(0, 4);
+			await service.prepareRename(first, position, noopToken);
+			const change = (await service.getRenameEdit(second, position, 'New', noopToken))?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(change.textDocument.uri, second.uri);
+			assert.strictEqual(second.previewEdits(change.edits), joinLines('# [note][New]', '', 'keep this line', '', '[New]: /more'));
+		}));
+
+		test('Rename should preserve literal angle-bracket HTML ids alongside similar heading slugs', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# FooBar', '', '<span id="foo.bar"></span>', '', '[go](<#foo.bar>) [heading](#foobar)'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			for (const position of [lsp.Position.create(2, 12), lsp.Position.create(4, 10)]) {
+				const change = (await getRenameEdits(store, doc, position, 'Next', workspace))?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), doc.getText().replaceAll('foo.bar', 'next'));
+			}
+		}));
+
+		test('Rename should preserve the enclosing reference when an HTML id is selected', withStore(async (store) => {
+			const label = '[Title <span id="anchor"></span>]';
+			const tail = joinLines('', '', `${label}: guide.md`, '', '[jump](#anchor)');
+			for (const suffix of ['', '[]']) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), '# ' + label + suffix + tail);
+				const workspace = store.add(new InMemoryWorkspace([doc]));
+				const position = doc.positionAt(doc.getText().indexOf('anchor'));
+				assert.strictEqual((await prepareRename(store, doc, position, workspace))?.placeholder, 'anchor');
+				const change = (await getRenameEdits(store, doc, position, 'Next', workspace))?.documentChanges?.[0];
+				assert.ok(lsp.TextDocumentEdit.is(change));
+				assert.strictEqual(doc.previewEdits(change.edits), '# ' + label.replace('anchor', 'next') + label + tail.replace('#anchor', '#next'));
+			}
+		}));
+
+		test('Rename should distinguish escaped tags in a heading from raw HTML', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# \\<span id="anchor">', '', '<div>', '\\<span id="raw"></span>', '</div>'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			assert.strictEqual((await prepareRename(store, doc, lsp.Position.create(0, 14), workspace))?.placeholder, '<span id="anchor">');
+			assert.strictEqual((await prepareRename(store, doc, lsp.Position.create(3, 12), workspace))?.placeholder, 'raw');
+		}));
+
+		test('Rename should reject stale title links and skip removed links even with a noncanonical URI', withStore(async (store) => {
+			const uri = 'file:///c:/workspace/doc.md';
+			const doc = new InMemoryDocument(URI.parse(uri), joinLines('# Old [details](#old-details)', '', '[a](#old-details)'));
+			Object.defineProperty(doc, 'uri', { value: uri });
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const pos = lsp.Position.create(0, 3);
+			assert.strictEqual(await getRenameEdits(store, doc, pos, 'New [details](#old-details)', workspace), undefined);
+			const change = (await getRenameEdits(store, doc, pos, 'New', workspace))?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines('# New', '', '[a](#new)'));
+		}));
+
+		test('Rename should check local links in a target outside the enumerated workspace', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), '[link](../outside.md#x)');
+			const other = new InMemoryDocument(workspacePath('..', 'outside.md'), joinLines('# X <span id="keep"></span>', '', '[go](<#keep>)'));
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+			workspace.getAllMarkdownDocuments = async () => [doc];
+			assert.strictEqual(await getRenameEdits(store, doc, lsp.Position.create(0, 21), 'New', workspace), undefined);
+		}));
+
+		test('Rename should follow navigation when two extensions match a link', withStore(async (store) => {
+			const first = new InMemoryDocument(workspacePath('a.md'), '# A B');
+			const second = new InMemoryDocument(workspacePath('a.markdown'), '# A B');
+			const doc = new InMemoryDocument(workspacePath('doc.md'), '[b](<a#A B>) [c](a#a-b)');
+			const workspace = store.add(new InMemoryWorkspace([first, second, doc]));
+			const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger, markdownFileExtensions: ['md', 'markdown'] }));
+			const pos = lsp.Position.create(0, 2);
+			assert.strictEqual((await service.getRenameEdit(second, pos, 'New', noopToken))?.documentChanges?.length, 1);
+			const changes = (await service.getRenameEdit(first, pos, 'New', noopToken))!.documentChanges!.filter(lsp.TextDocumentEdit.is);
+			assert.strictEqual(doc.previewEdits(changes.find(change => change.textDocument.uri === doc.uri)!.edits), '[b](<a#new>) [c](a#new)');
+		}));
+
+		test('Rename should reject an angle-bracket replacement that would be slugified twice', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# Foo', '', '[jump](<#Foo>)'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const fromHeading = (text: string) => githubSlugifier.fromHeading('h-' + text);
+			const parser = { ...createNewMarkdownEngine(), slugifier: { fromHeading, fromFragment: githubSlugifier.fromFragment, createBuilder: () => ({ add: fromHeading }) } };
+			const service = store.add(createLanguageService({ workspace, parser, logger: nulLogger }));
+			assert.strictEqual(await service.getRenameEdit(doc, lsp.Position.create(0, 2), 'Bar', noopToken), undefined);
+		}));
 
 		test('Should preserve encoded path and fragment boundaries when renaming a heading', withStore(async (store) => {
 			const target = new InMemoryDocument(workspacePath('R&D.md'), '# Intro');
@@ -719,7 +821,7 @@ suite('Rename', () => {
 		}));
 
 		test('Rename in a heading should follow a reference defined in a blockquote or list', withStore(async (store) => {
-			for (const prefix of ['> ', '- ', '1. ']) {
+			for (const prefix of ['> ', '- ', '1. ', '- - ', '- > ', '> 1. - ']) {
 				const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(
 					'# See [Guide]', '', '[jump](#see-guide)', '', `${prefix}[guide]: /home`,
 				));
@@ -742,6 +844,34 @@ suite('Rename', () => {
 			const change = edit?.documentChanges?.[0];
 			assert.ok(lsp.TextDocumentEdit.is(change));
 			assert.strictEqual(doc.previewEdits(change.edits), joinLines(title, '', '[Manual]: /home'));
+		}));
+
+		test('Rename should treat a list Setext reference as a title, not a checkbox', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('- [x]', '  ===', '', '[x]: guide.md'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const change = (await getRenameEdits(store, doc, lsp.Position.create(3, 1), 'Manual', workspace))?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(doc.previewEdits(change.edits), joinLines('- [x][Manual]', '  ===', '', '[Manual]: guide.md'));
+		}));
+
+		test('Reference rename should not redirect linked ids or convert anchors into line links', withStore(async (store) => {
+			for (const [text, link] of [
+				['# [A][Manual]\n\n<span id="a"></span>', '[id](doc.md#a) [heading](doc.md#amanual)'],
+				['# [42][Manual]', '[heading](doc.md#42manual)'],
+			]) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[old]: /a', '', text));
+				const other = new InMemoryDocument(workspacePath('other.md'), link);
+				const workspace = store.add(new InMemoryWorkspace([doc, other]));
+				assert.strictEqual(await getRenameEdits(store, doc, lsp.Position.create(0, 2), 'Manual', workspace), undefined);
+			}
+		}));
+
+		test('Reference rename should not rewrite line links that resemble heading slugs', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# [L][3]', '', '[old]: /a'));
+			const other = new InMemoryDocument(workspacePath('other.md'), '[line](doc.md#L3)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+			const edit = await getRenameEdits(store, doc, lsp.Position.create(2, 2), '3', workspace);
+			assertEditsEqual(edit!, { uri: doc.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(2, 1, 2, 4), '3')] });
 		}));
 
 		test('Rename should update anchors when another label in a heading becomes a link', withStore(async (store) => {

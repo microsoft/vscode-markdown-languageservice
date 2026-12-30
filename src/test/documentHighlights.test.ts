@@ -38,6 +38,16 @@ function assertHighlightsEqual(actualHighlights: readonly lsp.DocumentHighlight[
 }
 
 suite('Document highlights', () => {
+	test('Should highlight the id and not its enclosing reference label or a similar heading', withStore(async (store) => {
+		const label = '[Title <span id="foo.bar"></span>]';
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(`# ${label}`, '# FooBar', '', `${label}: guide.md`, '', '[id](<#foo.bar>) [title](#foobar)'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const pos of [doc.positionAt(doc.getText().indexOf('foo.bar')), lsp.Position.create(5, 9)]) {
+			const highlights = await getDocumentHighlights(store, doc, pos, workspace);
+			assert.deepStrictEqual(highlights.map(h => doc.getText(h.range)), ['foo.bar', '#foo.bar']);
+		}
+	}));
+
 	test('Should highlight a reference and its definition without a workspace folder', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# See [Guide]', '', '[Guide]: /guide.md'));
 		const workspace = store.add(new InMemoryWorkspace([doc], { roots: [] }));

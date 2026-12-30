@@ -6,13 +6,14 @@
 import * as lsp from 'vscode-languageserver-protocol';
 import { LsConfiguration } from '../config.js';
 import { MdTableOfContentsProvider, TableOfContents, TocEntry } from '../tableOfContents.js';
-import { findLinkAtPosition, getReferenceLabelMatches, HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
+import { getReferenceLabelMatches, HrefKind, InternalHref, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { modifyRange, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
 import { isSameResource, looksLikePathToResource } from '../util/path.js';
 import { URI } from '../util/vscodeUri.js';
 import { tryAppendMarkdownFileExtension } from '../workspace.js';
 import { MdWorkspaceInfoCache } from '../workspaceCache.js';
+import { getLinkAtPosition } from './documentLinks.js';
 
 export class MdDocumentHighlightProvider {
 
@@ -36,7 +37,7 @@ export class MdDocumentHighlightProvider {
 			return [];
 		}
 
-		const link = findLinkAtPosition(links, position);
+		const link = await getLinkAtPosition(document, links, position, this.#tocProvider);
 		if (link) {
 			if (link.href.kind === HrefKind.Reference || (link.kind === MdLinkKind.Definition && rangeContains(link.ref.range, position))) {
 				return Array.from(getReferenceLabelMatches(links, link), ({ link, range }) => ({
@@ -58,7 +59,11 @@ export class MdDocumentHighlightProvider {
 		}
 
 		if (link?.href.kind === HrefKind.Internal) {
-			return [...this.#getHighlightsForLinkFragment(document, link.href, link.source.isAngleBracketLink, links, toc)];
+			const target = tryAppendMarkdownFileExtension(this.#configuration, link.href.path);
+			const targetToc = target && !isSameResource(target, getDocUri(document))
+				? await this.#tocProvider.get(target, { includeHtmlIds: true })
+				: toc;
+			return [...this.#getHighlightsForLinkFragment(document, link.href, link.source.isAngleBracketLink, links, targetToc ?? toc)];
 		}
 
 		const header = toc.lookupByPosition(position);
@@ -92,7 +97,7 @@ export class MdDocumentHighlightProvider {
 		const slug = toc.getLinkSlug(href.fragment, isAngleBracketLink);
 
 		if (isSameResource(targetDoc, getDocUri(document))) {
-			const header = toc.lookupBySlug(slug);
+			const header = toc.lookByLink({ fragment: href.fragment, isAngleBracketLink });
 			if (header) {
 				yield { range: header.declarationLocation.range, kind: lsp.DocumentHighlightKind.Write };
 			}

@@ -48,6 +48,12 @@ function orderDiagnosticsByRange(diagnostics: Iterable<lsp.Diagnostic>): readonl
 
 
 suite('Diagnostic Computer', () => {
+	test('Should report an undefined image reference in a linked heading', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), '# Project [![Build][img]](/read.md)');
+		const workspace = store.add(new InMemoryWorkspace([doc, workspacePath('read.md')]));
+		assertDiagnosticsEqual(await getComputedDiagnostics(store, doc, workspace), [lsp.Range.create(0, 20, 0, 23)]);
+	}));
+
 
 	test('Should not return any diagnostics for empty document', withStore(async (store) => {
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(

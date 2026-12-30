@@ -24,7 +24,7 @@ async function getReferences(store: DisposableStore, doc: InMemoryDocument, pos:
 	const engine = createNewMarkdownEngine();
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const provider = store.add(new MdReferencesProvider(getLsConfiguration({}), engine, workspace, tocProvider, linkCache, nulLogger));
+	const provider = store.add(new MdReferencesProvider(getLsConfiguration({}), workspace, tocProvider, linkCache, nulLogger));
 	const refs = await provider.provideReferences(doc, pos, { includeDeclaration: true }, noopToken);
 	return refs.sort((a, b) => {
 		const pathCompare = a.uri.toString().localeCompare(b.uri.toString());

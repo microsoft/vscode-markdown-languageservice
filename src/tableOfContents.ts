@@ -8,13 +8,14 @@ import { HTMLElement, parse as parseHtml } from 'node-html-parser';
 import { URI } from './util/vscodeUri.js';
 import { ILogger, LogLevel } from './logging.js';
 import { IMdParser, Token } from './parser.js';
-import { getLinkSlug, ISlug, ISlugifier } from './slugify.js';
+import { githubSlugifier, ISlug, ISlugifier } from './slugify.js';
 import { rangeContains } from './types/range.js';
 import { getDocUri, getLine, ITextDocument } from './types/textDocument.js';
 import { Disposable } from './util/dispose.js';
 import { getHtmlAttributeValueRange } from './util/html.js';
-import { scanLinks } from './util/linkScanner.js';
+import { isEscaped, scanLinks } from './util/linkScanner.js';
 import { NoLinkRanges } from './util/noLinkRanges.js';
+import { parseLocationInfoFromFragment } from './util/path.js';
 import { ResourceMap } from './util/resourceMap.js';
 import { IWorkspace } from './workspace.js';
 import { MdDocumentInfoCache } from './workspaceCache.js';
@@ -296,7 +297,7 @@ export class TableOfContents {
 
 	static #collectHtmlIdEntries(node: HTMLElement, document: ITextDocument, parser: IMdParser, docUri: URI, noLinkRanges: NoLinkRanges, entries: TocHtmlIdEntry[]): void {
 		const idValue = node.attributes?.['id'];
-		if (idValue) {
+		if (idValue && (!isEscaped(document.getText(), node.range[0]) || noLinkRanges.containsOffset(document, node.range[0]))) {
 			const range = getHtmlAttributeValueRange(document, node, 'id');
 			// Exclude code blocks and inline code, but allow html_block since ids inside HTML are valid
 			if (range && !noLinkRanges.contains(range.start, 'html_block')) {
@@ -318,6 +319,7 @@ export class TableOfContents {
 
 	readonly #slugifier: ISlugifier;
 	readonly #htmlIds: readonly TocHtmlIdEntry[];
+	#bySlug?: Map<string, TocEntry>;
 	public readonly entries: readonly TocEntry[];
 
 	private constructor(
@@ -352,15 +354,32 @@ export class TableOfContents {
 	}
 
 	public lookupBySlug(slug: ISlug): TocEntry | undefined {
+		// Index repeated lookups while respecting custom slugifiers' equality rules.
+		if (this.#slugifier === githubSlugifier) {
+			if (!this.#bySlug) {
+				this.#bySlug = new Map();
+				for (const entry of this.entries) {
+					if (!this.#bySlug.has(entry.slug.value)) {
+						this.#bySlug.set(entry.slug.value, entry);
+					}
+				}
+			}
+			return this.#bySlug.get(slug.value.toLowerCase());
+		}
 		return this.entries.find(entry => entry.slug.equals(slug));
 	}
 
 	public getLinkSlug(fragment: string, isAngleBracketLink: boolean): ISlug {
-		return getLinkSlug(this.#slugifier, fragment, isAngleBracketLink);
+		const literal = this.#slugifier.fromFragment(fragment);
+		if (!isAngleBracketLink || this.lookupBySlug(literal)?.kind === 'html-id') {
+			return literal;
+		}
+		const heading = this.#slugifier.fromHeading(fragment);
+		return this.lookupBySlug(heading)?.kind === 'html-id' ? literal : heading;
 	}
 
 	public lookByLink(link: { readonly isAngleBracketLink: boolean; readonly fragment: string; }): TocEntry | undefined {
-		return this.lookupBySlug(this.getLinkSlug(link.fragment, link.isAngleBracketLink));
+		return parseLocationInfoFromFragment(link.fragment) ? undefined : this.lookupBySlug(this.getLinkSlug(link.fragment, link.isAngleBracketLink));
 	}
 }
 

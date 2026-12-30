@@ -16,7 +16,7 @@ import { workspaceRoot } from './util.js';
 
 export class InMemoryWorkspace extends Disposable implements IWorkspaceWithWatching {
 
-	readonly #documents = new ResourceMap<ITextDocument>(uri => uri.fsPath);
+	readonly #documents = new ResourceMap<ITextDocument>(uri => uri.scheme === 'file' ? uri.fsPath : uri.toString());
 	readonly #additionalFiles = new ResourceMap<void>();
 
 	readonly #watchers = new Set<{

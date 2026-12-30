@@ -9,11 +9,11 @@ import { MdTableOfContentsProvider, TableOfContents, TocEntry, TocHeaderEntry, T
 import { findLinkAtPosition, getReferenceLabelMatches, HrefKind, MdLink, MdLinkKind } from '../types/documentLink.js';
 import { areRangesEqual, rangeContains } from '../types/range.js';
 import { getDocUri, ITextDocument } from '../types/textDocument.js';
+import { coalesce } from '../util/arrays.js';
 import { Disposable } from '../util/dispose.js';
 import { isSameResource, looksLikeMarkdownUri, looksLikePathToResource, parseLocationInfoFromFragment } from '../util/path.js';
-import { ResourceMap } from '../util/resourceMap.js';
 import { URI } from '../util/vscodeUri.js';
-import { IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
+import { createTargetMatcher, IWorkspace, statLinkToMarkdownFile } from '../workspace.js';
 import { MdWorkspaceInfoCache } from '../workspaceCache.js';
 import { getLinkAtPosition } from './documentLinks.js';
 
@@ -124,7 +124,8 @@ export class MdReferencesProvider extends Disposable {
 			return [];
 		}
 
-		return this.#getAnchorReferences(document, toc, entry, token);
+		const targets = await this.#tocProvider.getForContainingDoc(document, token, { includeHtmlIds: true }, toc);
+		return this.#getAnchorReferences(document, targets, entry, token);
 	}
 
 	async #getAnchorReferences(document: ITextDocument, toc: TableOfContents, entry: TocEntry, token: lsp.CancellationToken, trigger?: MdLink): Promise<MdReference[]> {
@@ -136,9 +137,9 @@ export class MdReferencesProvider extends Disposable {
 			const [links] = await this.#linkCache.getForDocs([document]);
 			const containingLink = findLinkAtPosition(links, location.range.start);
 			declaration = { kind: MdReferenceKind.HtmlId, isTriggerLocation: !trigger, isDefinition: true, location, htmlId: entry, containingLink };
-			if (toc.lookupBySlug(entry.slug) !== entry) {
-				return [declaration];
-			}
+		}
+		if (toc.lookupBySlug(entry.slug) !== entry) {
+			return [declaration];
 		}
 		const links = await this.getLinksToAnchors(document, toc, [entry], token, trigger);
 		return token.isCancellationRequested ? [] : [declaration, ...links.get(entry) ?? []];
@@ -158,14 +159,22 @@ export class MdReferencesProvider extends Disposable {
 	public async getLinksToAnchors(document: ITextDocument, toc: TableOfContents, anchors: readonly TocEntry[], token: lsp.CancellationToken, trigger?: MdLink): Promise<Map<TocEntry, MdLinkReference[]>> {
 		const references = new Map<TocEntry, MdLinkReference[]>();
 		// A link may open a target outside the enumerated workspace. Include its local links too.
-		await this.#linkCache.getForDocs([document]);
-		const links = await this.#getAllLinksInWorkspace();
+		const uri = getDocUri(document);
+		const context = this.#workspace.getContainingDocument?.(uri);
+		let links: readonly MdLink[];
+		if (context) {
+			const cells = await Promise.all(Array.from(context.children, cell => this.#workspace.openMarkdownDocument(cell.uri)));
+			links = (await this.#linkCache.getForDocs(coalesce(cells))).flat();
+		} else {
+			await this.#linkCache.getForDocs([document]);
+			links = await this.#getAllLinksInWorkspace();
+		}
 		if (token.isCancellationRequested) {
 			return references;
 		}
 
 		const wanted = new Set(anchors);
-		const matches = this.createTargetMatcher(getDocUri(document));
+		const matches = createTargetMatcher(this.#configuration, this.#workspace, uri);
 		for (const link of links) {
 			if (link.href.kind !== HrefKind.Internal || !link.href.fragment) {
 				continue;
@@ -193,26 +202,6 @@ export class MdReferencesProvider extends Disposable {
 		return references;
 	}
 
-	public createTargetMatcher(uri: URI) {
-		const resolvedPaths = new ResourceMap<boolean>();
-		return async (path: URI) => {
-			if (isSameResource(path, uri)) {
-				return true;
-			}
-			if (!looksLikePathToResource(this.#configuration, path, uri)) {
-				return false;
-			}
-			// An extensionless path may refer to a different file. Follow navigation's precedence.
-			let matches = resolvedPaths.get(path);
-			if (matches === undefined) {
-				const target = await statLinkToMarkdownFile(this.#configuration, this.#workspace, path);
-				matches = !!target && isSameResource(target, uri);
-				resolvedPaths.set(path, matches);
-			}
-			return matches;
-		};
-	}
-
 	async #getReferencesToLink(document: ITextDocument, docLinks: readonly MdLink[], sourceLink: MdLink, triggerPosition: lsp.Position, token: lsp.CancellationToken): Promise<MdReference[]> {
 		if (sourceLink.href.kind === HrefKind.Reference || sourceLink.href.kind === HrefKind.Unresolved || (sourceLink.kind === MdLinkKind.Definition && rangeContains(sourceLink.ref.range, triggerPosition))) {
 			return Array.from(getReferenceLabelMatches(docLinks, sourceLink), ({ link, range }) => ({
@@ -230,20 +219,22 @@ export class MdReferencesProvider extends Disposable {
 				return [];
 			}
 			const resource = await statLinkToMarkdownFile(this.#configuration, this.#workspace, path);
-			if (resource && this.#isMarkdownPath(resource) && !token.isCancellationRequested) {
-				const target = await this.#workspace.openMarkdownDocument(resource);
+			const toc = resource && this.#isMarkdownPath(resource) && !token.isCancellationRequested
+				? await this.#tocProvider.getForLink(resource, token)
+				: undefined;
+			const entry = toc?.lookByLink({ fragment, isAngleBracketLink: sourceLink.source.isAngleBracketLink });
+			if (toc && entry && !token.isCancellationRequested) {
+				const target = await this.#workspace.openMarkdownDocument(URI.parse(entry.declarationLocation.uri));
 				if (target && !token.isCancellationRequested) {
-					const toc = await this.#tocProvider.getForDocument(target, { includeHtmlIds: true });
-					const entry = toc.lookByLink({ fragment, isAngleBracketLink: sourceLink.source.isAngleBracketLink });
-					if (entry && !token.isCancellationRequested) {
-						return this.#getAnchorReferences(target, toc, entry, token, sourceLink);
-					}
+					return this.#getAnchorReferences(target, toc, entry, token, sourceLink);
 				}
+				return [];
 			}
 			// Without a declaration only identical path/fragment pairs are related, never file-only links.
 			const links = await this.#getAllLinksInWorkspace();
 			return token.isCancellationRequested ? [] : links
-				.filter(link => link.href.kind === HrefKind.Internal && link.href.fragment === fragment && isSameResource(link.href.path, path))
+				.filter(link => link.href.kind === HrefKind.Internal && link.href.fragment === fragment && isSameResource(link.href.path, path)
+					&& !toc?.lookByLink({ fragment, isAngleBracketLink: link.source.isAngleBracketLink }))
 				.map(link => fragmentReference(link, sourceLink));
 		}
 

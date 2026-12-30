@@ -582,13 +582,8 @@ export class MdLinkProvider extends Disposable {
 		}
 
 		if (doc) {
-			const toc = await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: linkData.isAngleBracketLink });
-			let entry = toc.lookByLink({ fragment: linkData.fragment, isAngleBracketLink: linkData.isAngleBracketLink });
-			if (!entry) {
-				// Also check HTML id attributes
-				const tocWithHtmlIds = await this.#tocProvider.getForDocument(doc, { includeHtmlIds: true });
-				entry = tocWithHtmlIds.lookByLink({ fragment: linkData.fragment, isAngleBracketLink: linkData.isAngleBracketLink });
-			}
+			const toc = await this.#tocProvider.getForContainingDoc(doc, token, { includeHtmlIds: true });
+			const entry = toc.lookByLink(linkData);
 			if (entry) {
 				return {
 					kind: 'file',

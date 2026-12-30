@@ -60,7 +60,7 @@ export class MdDefinitionProvider {
 			return undefined;
 		}
 
-		const toc = await this.#tocProvider.get(resolvedResource, { includeHtmlIds: true });
+		const toc = await this.#tocProvider.getForLink(resolvedResource, token);
 		return toc?.lookByLink({ fragment: sourceLink.href.fragment, isAngleBracketLink: sourceLink.source.isAngleBracketLink })?.declarationLocation;
 	}
 }

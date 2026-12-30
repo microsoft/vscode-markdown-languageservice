@@ -404,7 +404,7 @@ export class MdPathCompletionProvider {
 		}
 
 		const replacementRange = lsp.Range.create(insertionRange.start, translatePosition(position, { characterDelta: context.linkSuffix.length }));
-		for (const entry of toc.entries) {
+		for (const entry of isCurrentDoc ? toc.entries : toc.headers) {
 			const completionItem = this.#createTocCompletion(entry, insertionRange, replacementRange, undefined);
 			completionItem.labelDetails = {};
 			yield completionItem;

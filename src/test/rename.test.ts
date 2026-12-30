@@ -113,6 +113,47 @@ suite('Rename', () => {
 			}
 		}));
 
+		test('Renaming an unresolved fragment should exclude links that resolve to headings', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), '# FooBar');
+			const other = new InMemoryDocument(workspacePath('other.md'), '[literal](doc.md#Foo.Bar) [heading](<doc.md#Foo.Bar>) [again](doc.md#Foo.Bar)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+			const edit = await getRenameEdits(store, other, { line: 0, character: 18 }, 'New', workspace);
+			const change = edit?.documentChanges?.[0];
+			assert.ok(lsp.TextDocumentEdit.is(change));
+			assert.strictEqual(other.previewEdits(change.edits), '[literal](doc.md#new) [heading](<doc.md#Foo.Bar>) [again](doc.md#new)');
+		}));
+
+		test('Rename should follow notebook navigation from either cell even with duplicate headings', withStore(async (store) => {
+			const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
+			for (const duplicate of [false, true]) {
+				const first = new InMemoryDocument(uri.with({ fragment: 'one' }), '# Target');
+				const second = new InMemoryDocument(uri.with({ fragment: 'two' }), joinLines(duplicate ? '# Target' : '# Other', '[go](#target)'));
+				const workspace = store.add(new class extends InMemoryWorkspace {
+					getContainingDocument() {
+						return { uri: URI.file('/notes.ipynb'), children: [first, second].map(doc => ({ uri: doc.$uri })) };
+					}
+					override async stat() { return undefined; }
+					override async getAllMarkdownDocuments() { return []; }
+				}([first, second]));
+				const service = store.add(createLanguageService({ workspace, parser: createNewMarkdownEngine(), logger: nulLogger }));
+				const link = lsp.Position.create(1, 8);
+				const heading = lsp.Position.create(0, 3);
+				assert.strictEqual((await service.getReferences(second, heading, { includeDeclaration: false }, noopToken)).length, 0);
+				const edit = await service.getRenameEdit(first, heading, 'Next', noopToken);
+				assertEditsEqual(edit!,
+					{ uri: first.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(0, 2, 0, 8), 'Next')] },
+					{ uri: second.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(1, 6, 1, 12), 'next')] });
+				assert.deepStrictEqual(await service.getRenameEdit(second, link, 'Next', noopToken), edit);
+				for (const change of edit!.documentChanges!.filter(lsp.TextDocumentEdit.is)) {
+					const cell = change.textDocument.uri === first.uri ? first : second;
+					workspace.updateDocument(cell.applyEdits(change.edits));
+				}
+				assert.deepStrictEqual(await service.getDefinition(second, link, noopToken), { uri: first.uri, range: lsp.Range.create(0, 0, 0, 6) });
+				workspace.updateDocument(first.replaceContents(joinLines('# Next', duplicate ? '[other](#target)' : '[other](#other)')));
+				assert.strictEqual(await service.getRenameEdit(second, heading, 'Next', noopToken), undefined);
+			}
+		}));
+
 		test('Rename should not reuse prepared edits across notebook cells', withStore(async (store) => {
 			const uri = URI.parse('vscode-notebook-cell:/notes.ipynb');
 			const first = new InMemoryDocument(uri.with({ fragment: 'one' }), joinLines('# [note]', '', '[note]: /file'));
@@ -395,6 +436,37 @@ suite('Rename', () => {
 			assertRangeEqual(info.range, lsp.Range.create(1, 10, 1, 13));
 			const edit = await getRenameEdits(store, doc, position, 'target', workspace);
 			assertEditsEqual(edit!, { uri: doc.$uri, edits: [lsp.TextEdit.replace(lsp.Range.create(1, 10, 1, 13), 'target')] });
+		}));
+
+		test('Rename should reject an HTML id that would redirect incoming links', withStore(async (store) => {
+			for (const before of ['# Next', '<div id="next"></div>']) {
+				const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(before, '', '<span id="old"></span>'));
+				for (const target of ['doc.md#old', '<doc.md#old>']) {
+					const other = new InMemoryDocument(workspacePath('other.md'), `[go](${target})`);
+					const workspace = store.add(new InMemoryWorkspace([doc, other]));
+					assert.strictEqual(await getRenameEdits(store, doc, { line: 2, character: 11 }, 'Next', workspace), undefined);
+				}
+			}
+		}));
+
+		test('A new HTML id must not capture links to a different heading', withStore(async (store) => {
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# Old', '', '# FooBar'));
+			const other = new InMemoryDocument(workspacePath('other.md'), '[go](<doc.md#foo.bar>)');
+			const workspace = store.add(new InMemoryWorkspace([doc, other]));
+			const position = lsp.Position.create(0, 3);
+			for (const name of ['Old', 'New']) {
+				assert.strictEqual(await getRenameEdits(store, doc, position, `${name} <span id="foo.bar"></span>`, workspace), undefined);
+			}
+			assert.ok(await getRenameEdits(store, doc, position, 'New <span id="unrelated"></span>', workspace));
+		}));
+
+		test('Rename should preserve the winning HTML id, not just its slug', withStore(async (store) => {
+			const id = '<span id="keep"></span>';
+			const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(`# Title ${id}`, '', id, '', '[go](#keep)'));
+			const workspace = store.add(new InMemoryWorkspace([doc]));
+			const position = lsp.Position.create(0, 3);
+			assert.strictEqual(await getRenameEdits(store, doc, position, 'New', workspace), undefined);
+			assert.ok(await getRenameEdits(store, doc, position, `New ${id}`, workspace));
 		}));
 
 		test('Rename should protect linked HTML ids removed with a heading title', withStore(async (store) => {

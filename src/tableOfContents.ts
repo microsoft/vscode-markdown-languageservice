@@ -112,17 +112,8 @@ export class TableOfContents {
 		return new TableOfContents(headers, parser.slugifier, htmlIds);
 	}
 
-	public static async createForContainingDoc(parser: IMdParser, workspace: IWorkspace, document: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TableOfContents> {
-		const context = workspace.getContainingDocument?.(getDocUri(document));
-		if (context) {
-			const cells = await Promise.all(Array.from(context.children, async cell => {
-				const doc = await workspace.openMarkdownDocument(cell.uri);
-				return doc && !token.isCancellationRequested ? this.create(parser, doc, token, options) : undefined;
-			}));
-			return new TableOfContents(cells.flatMap(cell => cell?.headers ?? []), parser.slugifier, cells.flatMap(cell => cell ? cell.#htmlIds : []));
-		}
-
-		return this.create(parser, document, token, options);
+	public static combine(cells: readonly (TableOfContents | undefined)[], slugifier: ISlugifier): TableOfContents {
+		return new TableOfContents(cells.flatMap(cell => cell?.headers ?? []), slugifier, cells.flatMap(cell => cell ? cell.#htmlIds : []));
 	}
 
 	static #buildTocFromTokens(parser: IMdParser, document: ITextDocument, tokens: readonly Token[]): TocHeaderEntry[] {
@@ -369,7 +360,7 @@ export class TableOfContents {
 		return this.entries.find(entry => entry.slug.equals(slug));
 	}
 
-	public getLinkSlug(fragment: string, isAngleBracketLink: boolean): ISlug {
+	#getLinkSlug(fragment: string, isAngleBracketLink: boolean): ISlug {
 		const literal = this.#slugifier.fromFragment(fragment);
 		if (!isAngleBracketLink || this.lookupBySlug(literal)?.kind === 'html-id') {
 			return literal;
@@ -379,7 +370,7 @@ export class TableOfContents {
 	}
 
 	public lookByLink(link: { readonly isAngleBracketLink: boolean; readonly fragment: string; }): TocEntry | undefined {
-		return parseLocationInfoFromFragment(link.fragment) ? undefined : this.lookupBySlug(this.getLinkSlug(link.fragment, link.isAngleBracketLink));
+		return parseLocationInfoFromFragment(link.fragment) ? undefined : this.lookupBySlug(this.#getLinkSlug(link.fragment, link.isAngleBracketLink));
 	}
 }
 
@@ -427,7 +418,24 @@ export class MdTableOfContentsProvider extends Disposable {
 		return this.#cache.getForDocument(doc);
 	}
 
-	public getForContainingDoc(doc: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TableOfContents> {
-		return TableOfContents.createForContainingDoc(this.#parser, this.#workspace, doc, token, options);
+	public async getForLink(resource: URI, token: lsp.CancellationToken): Promise<TableOfContents | undefined> {
+		const toc = await this.get(resource, { includeHtmlIds: true });
+		return toc && this.#withSiblingCells(resource, toc, token, { includeHtmlIds: true });
+	}
+
+	public async getForContainingDoc(doc: ITextDocument, token: lsp.CancellationToken, options?: TocCreateOptions, preview?: TableOfContents): Promise<TableOfContents> {
+		const toc = preview ?? await this.getForDocument(doc, options);
+		return this.#withSiblingCells(getDocUri(doc), toc, token, options);
+	}
+
+	async #withSiblingCells(uri: URI, toc: TableOfContents, token: lsp.CancellationToken, options?: TocCreateOptions): Promise<TableOfContents> {
+		const context = this.#workspace.getContainingDocument?.(uri);
+		if (!context || token.isCancellationRequested) {
+			return toc;
+		}
+		// Keep the original declaration objects (including their cell URI and range) for reference matching.
+		const cells = await Promise.all(Array.from(context.children, cell =>
+			cell.uri.toString() === uri.toString() ? toc : this.get(cell.uri, options)));
+		return TableOfContents.combine(cells, this.#parser.slugifier);
 	}
 }

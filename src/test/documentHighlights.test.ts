@@ -23,7 +23,7 @@ function getDocumentHighlights(store: DisposableStore, doc: InMemoryDocument, po
 	const tocProvider = store.add(new MdTableOfContentsProvider(engine, workspace, nulLogger));
 	const config = getLsConfiguration({});
 	const linkCache = store.add(createWorkspaceLinkCache(engine, workspace));
-	const provider = new MdDocumentHighlightProvider(config, tocProvider, linkCache);
+	const provider = new MdDocumentHighlightProvider(config, workspace, tocProvider, linkCache);
 	return provider.getDocumentHighlights(doc, pos, noopToken);
 }
 
@@ -38,6 +38,27 @@ function assertHighlightsEqual(actualHighlights: readonly lsp.DocumentHighlight[
 }
 
 suite('Document highlights', () => {
+	test('Should distinguish an exact file from its Markdown sibling for paths and fragments', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('[one](<a#Foo.Bar>)', '[two](a.md#foobar)', '[three](a#foobar)'));
+		const md = new InMemoryDocument(workspacePath('a.md'), '# FooBar');
+		const workspace = store.add(new InMemoryWorkspace([doc, md, workspacePath('a')]));
+		for (const line of [0, 1, 2]) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: 12 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => h.range.start.line), [line]);
+		}
+		const paths = await getDocumentHighlights(store, doc, { line: 0, character: 7 }, workspace);
+		assert.deepStrictEqual(paths.map(h => h.range.start.line), [0, 2]);
+	}));
+
+	test('Should distinguish line jumps from similarly named heading links', withStore(async (store) => {
+		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines('# L.3', '', '[heading](<#L.3>)', '[line](#L3)', '[again](#L3)'));
+		const workspace = store.add(new InMemoryWorkspace([doc]));
+		for (const line of [2, 3]) {
+			const highlights = await getDocumentHighlights(store, doc, { line, character: line === 2 ? 13 : 9 }, workspace);
+			assert.deepStrictEqual(highlights.map(h => h.range.start.line), line === 2 ? [0, 2] : [3, 4]);
+		}
+	}));
+
 	test('Should highlight the id and not its enclosing reference label or a similar heading', withStore(async (store) => {
 		const label = '[Title <span id="foo.bar"></span>]';
 		const doc = new InMemoryDocument(workspacePath('doc.md'), joinLines(`# ${label}`, '# FooBar', '', `${label}: guide.md`, '', '[id](<#foo.bar>) [title](#foobar)'));

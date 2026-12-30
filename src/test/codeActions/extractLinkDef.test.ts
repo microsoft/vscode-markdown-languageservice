@@ -361,6 +361,14 @@ suite('Extract link definition code action', () => {
 		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replace('(page.md)', '[def]\n\n[def]: page.md'));
 	}));
 
+	test('Extract should preserve comments after an unresolved image invalidates a link', withStore(async (store) => {
+		const text = '[live](x) [outer ![[inner](i)]](o "<i>") <!-- [fake](x) -->';
+		const doc = new InMemoryDocument(workspacePath('test.md'), text);
+		assertActiveActionCount(await getActions(store, doc, doc.positionAt(text.indexOf('o "'))), 0);
+		const actions = await getActions(store, doc, doc.positionAt(2));
+		assert.strictEqual(applyActionEdit(doc, actions[0]), text.replace('(x)', '[def]') + '\n\n[def]: x');
+	}));
+
 	test('Extract should preserve comments in table cells with escaped pipes', withStore(async (store) => {
 		const text = joinLines('[live](x)', '', '| A | B |', '|---|---|',
 			'| <!-- a\\|b [fake](x) --> | [real](x) |',

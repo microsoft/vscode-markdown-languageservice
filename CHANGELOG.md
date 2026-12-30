@@ -3,9 +3,9 @@
 ## Unreleased
 - Recognize nested Markdown link labels and balanced destinations, and ignore link syntax inside HTML comments and code spans.
 - Preserve HTML attributes (including duplicates), code, comments in tables with escaped pipes, distinct destinations and titles when extracting Markdown links to reference definitions.
-- Preserve definitions used by links with empty text, multiline collapsed links and images, and recognize reference syntax even without a workspace folder.
+- Preserve definitions used by links with empty text, multiline and `!`-prefixed shortcuts, collapsed links and images, even without a workspace folder.
 - Use the same code span boundaries for HTML ids and links when reference labels overlap.
-- Keep code spans and HTML attributes intact during link extraction, and preserve references inside discarded link destinations during cleanup.
+- Keep code spans and HTML attributes intact during link extraction, and preserve references inside discarded link destinations, including those following unresolved images.
 - Fix Markdown references and rename targeting the wrong HTML attribute, and recognize unquoted HTML ids.
 - Match reference labels consistently in link lookup and duplicate definition diagnostics, including whitespace and Unicode case variants.
 - Preserve fragments such as `#page=3` in Markdown file links without overwriting fragments that identify embedded documents.

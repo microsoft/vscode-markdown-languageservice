@@ -386,6 +386,10 @@ suite('Organize link definitions', () => {
 				['[r][r](`)`) [a] `x`', '[a]: a.md', '[r]: r.md'],
 				['[outer [inner [text]](inside.md)](prefix[ref])', '[ref]: ref.md'],
 				['[outer [inner]](prefix[ref])', '[inner]: a.md', '[ref]: ref.md'],
+				['[outer ![[inner](i)]](prefix[ref])', '[ref]: real.md'],
+				['[outer ![[inner](i)][missing]](prefix[ref])', '[ref]: real.md'],
+				['[outer [!note]](outer.md)', '[!note]: note.md'],
+				[`[two${eol}words]`, '[two words]: note.md'],
 				['[!foo][]', '[!foo]: x.md'],
 				['- ![x] not supported', '[x]: x.png'],
 			]) {

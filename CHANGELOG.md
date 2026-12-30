@@ -16,6 +16,7 @@
 - Skip link detection in front matter identified by the Markdown parser.
 - Apply `ignoreLinks` patterns to missing reference labels and treat a leading `!` literally.
 - Preserve link targets, angle brackets and titles when pasting Markdown references and rebasing Markdown and HTML links.
+- Detect inline links whose title contains an escaped quote or parenthesis.
 - Switch pending workspace cache reads to the latest document without waiting for superseded computations to finish.
 
 ## 0.5.0 — June 9, 2026

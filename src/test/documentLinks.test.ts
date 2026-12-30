@@ -100,6 +100,35 @@ suite('Link computer', () => {
 		}
 	}
 
+	for (const title of [String.raw`"the \"quick\" guide"`, String.raw`'it\'s here'`, String.raw`(a \) b)`]) {
+		test(`Should detect links with escaped delimiters in the title ${title}`, async () => {
+			const links = await getLinksForText(`a [b](file.md ${title}) c`);
+			assertLinksEqual(links, [
+				lsp.Range.create(0, 6, 0, 13)
+			]);
+			assertRangeEqual(links[0].source.titleRange!, lsp.Range.create(0, 14, 0, 14 + title.length));
+		});
+	}
+
+	test('Should not end a link title at an escaped quote', async () => {
+		const links = await getLinksForText(String.raw`a [b](file.md "c\") d`);
+		assertLinksEqual(links, []);
+	});
+
+	test('Should not read a link title past a blank line', async () => {
+		for (const blank of ['\n\n', '\r\n \r\n', '\n>\n']) {
+			const links = await getLinksForText(String.raw`[bad](bad.md "unfinished\") [good](good.md)` + blank + '")');
+			assertLinksEqual(links, [
+				lsp.Range.create(0, 35, 0, 42)
+			]);
+		}
+	});
+
+	test('Should require whitespace between a link destination and its title', async () => {
+		const links = await getLinksForText(String.raw`a [b](<file.md>"c \"d\"") e`);
+		assertLinksEqual(links, []);
+	});
+
 	test('Should handle links with escaped characters in name (#35245)', async () => {
 		const links = await getLinksForText('a [b\\]](./file)');
 		assertLinksEqual(links, [

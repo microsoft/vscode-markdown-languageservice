@@ -115,6 +115,20 @@ suite('Link computer', () => {
 		assertLinksEqual(links, []);
 	});
 
+	test('Should not read a link title past a blank line', async () => {
+		for (const blank of ['\n\n', '\r\n \r\n', '\n>\n']) {
+			const links = await getLinksForText(String.raw`[bad](bad.md "unfinished\") [good](good.md)` + blank + '")');
+			assertLinksEqual(links, [
+				lsp.Range.create(0, 35, 0, 42)
+			]);
+		}
+	});
+
+	test('Should require whitespace between a link destination and its title', async () => {
+		const links = await getLinksForText(String.raw`a [b](<file.md>"c \"d\"") e`);
+		assertLinksEqual(links, []);
+	});
+
 	test('Should handle links with escaped characters in name (#35245)', async () => {
 		const links = await getLinksForText('a [b\\]](./file)');
 		assertLinksEqual(links, [

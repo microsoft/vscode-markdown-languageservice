@@ -156,6 +156,13 @@ function stripAngleBrackets(link: string) {
 }
 
 /**
+ * Matches the inside of a link title, which can't contain a blank line
+ */
+function linkTitleContent(delimiters: string) {
+	return r`(?:(?!\\?\r?\n[ \t>]*\r?\n)(?:\\[^]|[^${delimiters}\\]))*`;
+}
+
+/**
  * Matches `[text](link)` or `[text](<link>)`
  */
 const linkPattern = new RegExp(
@@ -178,7 +185,7 @@ const linkPattern = new RegExp(
 	/**/r`)` +
 
 	// Title
-	/**/r`\s*(?<title>"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\((?:\\[^]|[^()\\])*\))?\s*` +
+	/**/r`(?:\s+(?<title>"${linkTitleContent('"')}"|'${linkTitleContent('\'')}'|\(${linkTitleContent('()')}\)))?\s*` +
 	r`\)`,
 	'g');
 

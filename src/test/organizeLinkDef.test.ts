@@ -372,6 +372,14 @@ suite('Organize link definitions', () => {
 		assert.strictEqual(doc.previewEdits(edits), joinLines(references, '', a, b, d, c));
 	}));
 
+	test('Should keep definitions used by multiline collapsed links and images', withStore(async (store) => {
+		for (const eol of ['\n', '\r\n']) {
+			const text = ['[foo', 'bar][] ![some', 'image][]', '', '[foo bar]: dest.md', '[some image]: photo.png'].join(eol);
+			const doc = new InMemoryDocument(workspacePath('test.md'), text);
+			assert.deepStrictEqual(await getOrganizeEdits(store, doc, true), []);
+		}
+	}));
+
 	test('Should preserve the winning destination and all equivalent definitions in both modes', withStore(async (store) => {
 		const references = '[read][link] [a]';
 		const a = '[a]: a.md';
